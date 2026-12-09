@@ -1,0 +1,55 @@
+# Detect-TSxNemesIIS
+
+Read-only local triage for CVE-2026-142748 (NemesIIS), affecting IIS with ASP.NET **Framework**. Run in elevated 64-bit Windows PowerShell 5.1 on each server:
+
+```powershell
+.\Detect-TSxNemesIIS.ps1 -Since (Get-Date).AddDays(-90) |
+    ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 .\nemesiis-report.json
+```
+
+The script emits one PowerShell object. By default it searches the past 30 days. It does not send requests to IIS or modify the server. Reports can contain sensitive process command lines and user names; protect them accordingly.
+
+## Color-coded summary
+
+An English summary is shown in the console. The detailed report remains a PowerShell object that can be passed through the pipeline.
+
+| Color | Meaning |
+|---|---|
+| Blue | Files on disk are updated and no checked shell process was found. |
+| Red | Files are older than the security update, a shell process was found, or the update status cannot be determined. |
+
+Blue does not prove that the server is clean or that IIS is using the updated files. Check the restart and any warnings about missing logs. A shell finding may be legitimate and needs investigation. If a shell is found, the summary also shows local accounts and scheduled tasks created in the last 24 hours. Details and logging limitations are in the report.
+
+## Exposure assessment
+
+The script compares installed Framework and GAC `System.Web.dll` file versions with the December 2026 fixed versions for known OS builds and .NET versions. A file below the threshold is **PotentiallyVulnerable**: the check is deliberately conservative and does not prove that ASP.NET is enabled, reachable, or actually using that file. Apply the appropriate Microsoft update.
+
+**UpdatedOnDiskVerifyRestart** only means all discovered files are at or above the known fixed versions. It does not verify loaded assemblies, pending updates, application configuration, reachability, or every possible servicing layout. Restart the server as recommended by Microsoft and verify patching against its advisory. **Unknown** requires manual investigation; unsupported OS/build/version combinations, missing files, or read errors must never be treated as patched. **IISNotDetected** means the W3SVC service registration was not found, not that every possible web server has been assessed.
+
+The version table reflects available information on 9 December 2026 and must be maintained as Microsoft updates its guidance. Later security updates may supersede these versions.
+
+## Shell evidence
+
+The script looks for direct children of `w3wp.exe` named `cmd.exe`, `powershell.exe`, `pwsh.exe`, `cscript.exe`, `wscript.exe`, `bash.exe` or `sh.exe`, in Security event 4688, Sysmon event 1, and currently running processes. Review event times, parent, user, command line and record IDs with other telemetry. A finding can be legitimate and does not prove exploitation or link it to NemesIIS.
+
+**NoDirectChildFoundNotProofOfSafety** is not a clean bill of health. Logs may be disabled, missing, inaccessible, cleared, overwritten or lack process-creation auditing. `EventLogs` reports errors, event counts and oldest retained event, but even an apparently complete log cannot prove that auditing was enabled throughout the period. Security 4688 needs process-creation auditing; command lines require the corresponding audit policy. Sysmon must have recorded process creation. Logging and EDR/WAF telemetry may reside elsewhere.
+
+This is not a general web-shell or incident-compromise scanner: it cannot find in-process code execution, indirect descendants, renamed executables, other interpreters, processes that exited without recorded events, or all web shells. Investigate suspected compromise with incident-response and EDR tooling; patching does not remove a compromise.
+
+## Follow-up after a shell finding
+
+When any direct shell child is found, `FollowUp` searches the **local** logs for the last 24 hours, independently of `-Since`:
+
+- Security event 4720: user account created.
+- Security event 4698 and Task Scheduler Operational event 106: scheduled task created.
+
+The report includes event data, timestamp and record ID for each finding. A task may appear in both logs; neither event establishes that the shell created it or that it is malicious. Creation and subsequent deletion are visible only if the corresponding events were recorded and retained. The Security log needs the relevant account-management and scheduled-task audit policies; the Task Scheduler Operational log must be enabled. Check each log's `Issues` and retention information. No events does not prove that no accounts or tasks were created.
+
+The script does not query other hosts, domain controllers or cloud directories. Domain account creation may appear only on a domain controller; investigate those logs separately. If no shell is found, the follow-up is not run and its status is `NotRunNoShellFinding`.
+
+## Sources
+
+- [Microsoft security advisory](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748)
+- [Microsoft guidance and WAF mitigations](https://techcommunity.microsoft.com/blog/azurenetworksecurityblog/addressing-cve-2026-142748-upgrade-guidance-and-azure-waf-mitigations/4580359)
+- [Microsoft KB5137282 and its file information](https://support.microsoft.com/help/5137282)
+- [Searchlight Cyber disclosure](https://www.slcyber.io/research/nemesiis)

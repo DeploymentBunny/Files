@@ -1,0 +1,157 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<test-results xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="nunit_schema_2.5.xsd" name="Pester" total="20" errors="0" failures="20" not-run="0" inconclusive="0" ignored="0" skipped="0" invalid="0" date="2026-12-09" time="16:56:14">
+  <environment clr-version="4.0.30319.42000" user-domain="NETWORK" cwd="C:\Repo\DeploymentBunny\Files" platform="Microsoft Windows 11 Enterprise|C:\WINDOWS|\Device\Harddisk0\Partition3" machine-name="PUTTEIII" nunit-version="2.5.8.0" os-version="10.0.26300" user="mikael.nystrom" />
+  <culture-info current-culture="en-US" current-uiculture="en-US" />
+  <test-suite type="TestFixture" name="Pester" executed="True" result="Failure" success="False" time="3.7543" asserts="0" description="Pester">
+    <results>
+      <test-suite type="TestFixture" name="C:\Repo\DeploymentBunny\Files\Tools\Detect-NemesIIS\Tests\Detect-TSxNemesIIS.Tests.ps1" executed="True" result="Failure" success="False" time="3.7543" asserts="0" description="C:\Repo\DeploymentBunny\Files\Tools\Detect-NemesIIS\Tests\Detect-TSxNemesIIS.Tests.ps1">
+        <results>
+          <test-suite type="TestFixture" name="NemesIIS fixed versions" executed="True" result="Failure" success="False" time="0" asserts="0" description="NemesIIS fixed versions">
+            <results>
+              <test-case description="classifies a version at the fixed threshold and one below it" name="NemesIIS fixed versions.classifies a version at the fixed threshold and one below it" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+              <test-case description="uses the OS and CLR-specific fixed version" name="NemesIIS fixed versions.uses the OS and CLR-specific fixed version" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+            </results>
+          </test-suite>
+          <test-suite type="TestFixture" name="Process event evidence" executed="True" result="Failure" success="False" time="0" asserts="0" description="Process event evidence">
+            <results>
+              <test-case description="finds a Security 4688 shell launched directly by an IIS worker" name="Process event evidence.finds a Security 4688 shell launched directly by an IIS worker" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+              <test-case description="finds Sysmon events and ignores unrelated parent processes" name="Process event evidence.finds Sysmon events and ignores unrelated parent processes" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+              <test-case description="reports missing parent process evidence rather than treating it as clean" name="Process event evidence.reports missing parent process evidence rather than treating it as clean" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+              <test-case description="reports a missing log as an issue" name="Process event evidence.reports a missing log as an issue" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+              <test-case description="reports incomplete retention and records a matching event" name="Process event evidence.reports incomplete retention and records a matching event" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+              <test-case description="preserves account and task event details for investigation" name="Process event evidence.preserves account and task event details for investigation" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+              <test-case description="reports missing creation-event data rather than silently dropping it" name="Process event evidence.reports missing creation-event data rather than silently dropping it" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+            </results>
+          </test-suite>
+          <test-suite type="TestFixture" name="Live process evidence" executed="True" result="Failure" success="False" time="0" asserts="0" description="Live process evidence">
+            <results>
+              <test-suite type="TestFixture" name="Live process evidence.Assessment integration" executed="True" result="Failure" success="False" time="0" asserts="0" description="Live process evidence.Assessment integration">
+                <results>
+                  <test-suite type="TestFixture" name="Live process evidence.Assessment integration.Color-coded explanatory summary" executed="True" result="Failure" success="False" time="0" asserts="0" description="Live process evidence.Assessment integration.Color-coded explanatory summary">
+                    <results>
+                      <test-suite type="ParameterizedTest" name="Live process evidence.Assessment integration.Color-coded explanatory summary.uses the correct color for update and shell status" executed="True" result="Failure" success="False" time="0" asserts="0" description="uses the correct color for update and shell status">
+                        <results>
+                          <test-case description="uses the correct color for update and shell status" name="Live process evidence.Assessment integration.Color-coded explanatory summary.uses the correct color for update and shell status(&quot;Blue&quot;,&quot;UpdatedOnDiskVerifyRestart&quot;,&quot;NoDirectChildFoundNotProofOfSafety&quot;)" time="0" asserts="0" success="False" result="Failure" executed="True">
+                            <failure>
+                              <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                              <stack-trace />
+                            </failure>
+                          </test-case>
+                          <test-case description="uses the correct color for update and shell status" name="Live process evidence.Assessment integration.Color-coded explanatory summary.uses the correct color for update and shell status(&quot;Red&quot;,&quot;PotentiallyVulnerable&quot;,&quot;NoDirectChildFoundNotProofOfSafety&quot;)" time="0" asserts="0" success="False" result="Failure" executed="True">
+                            <failure>
+                              <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                              <stack-trace />
+                            </failure>
+                          </test-case>
+                          <test-case description="uses the correct color for update and shell status" name="Live process evidence.Assessment integration.Color-coded explanatory summary.uses the correct color for update and shell status(&quot;Red&quot;,&quot;PotentiallyVulnerable&quot;,&quot;SuspiciousDirectChildFound&quot;)" time="0" asserts="0" success="False" result="Failure" executed="True">
+                            <failure>
+                              <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                              <stack-trace />
+                            </failure>
+                          </test-case>
+                          <test-case description="uses the correct color for update and shell status" name="Live process evidence.Assessment integration.Color-coded explanatory summary.uses the correct color for update and shell status(&quot;Red&quot;,&quot;UpdatedOnDiskVerifyRestart&quot;,&quot;SuspiciousDirectChildFound&quot;)" time="0" asserts="0" success="False" result="Failure" executed="True">
+                            <failure>
+                              <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                              <stack-trace />
+                            </failure>
+                          </test-case>
+                          <test-case description="uses the correct color for update and shell status" name="Live process evidence.Assessment integration.Color-coded explanatory summary.uses the correct color for update and shell status(&quot;Red&quot;,&quot;Unknown&quot;,&quot;NoDirectChildFoundNotProofOfSafety&quot;)" time="0" asserts="0" success="False" result="Failure" executed="True">
+                            <failure>
+                              <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                              <stack-trace />
+                            </failure>
+                          </test-case>
+                          <test-case description="uses the correct color for update and shell status" name="Live process evidence.Assessment integration.Color-coded explanatory summary.uses the correct color for update and shell status(&quot;Red&quot;,&quot;IISNotDetected&quot;,&quot;NoDirectChildFoundNotProofOfSafety&quot;)" time="0" asserts="0" success="False" result="Failure" executed="True">
+                            <failure>
+                              <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                              <stack-trace />
+                            </failure>
+                          </test-case>
+                        </results>
+                      </test-suite>
+                      <test-case description="shows local accounts and tasks and warns about incomplete logs" name="Live process evidence.Assessment integration.Color-coded explanatory summary.shows local accounts and tasks and warns about incomplete logs" time="0" asserts="0" success="False" result="Failure" executed="True">
+                        <failure>
+                          <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                          <stack-trace />
+                        </failure>
+                      </test-case>
+                    </results>
+                  </test-suite>
+                  <test-case description="reports vulnerable and updated files without claiming runtime patch verification" name="Live process evidence.Assessment integration.reports vulnerable and updated files without claiming runtime patch verification" time="0" asserts="0" success="False" result="Failure" executed="True">
+                    <failure>
+                      <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                      <stack-trace />
+                    </failure>
+                  </test-case>
+                  <test-case description="reports an unreadable file as unknown" name="Live process evidence.Assessment integration.reports an unreadable file as unknown" time="0" asserts="0" success="False" result="Failure" executed="True">
+                    <failure>
+                      <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                      <stack-trace />
+                    </failure>
+                  </test-case>
+                  <test-case description="checks account and scheduled task events for 24 hours only after a shell finding" name="Live process evidence.Assessment integration.checks account and scheduled task events for 24 hours only after a shell finding" time="0" asserts="0" success="False" result="Failure" executed="True">
+                    <failure>
+                      <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                      <stack-trace />
+                    </failure>
+                  </test-case>
+                </results>
+              </test-suite>
+              <test-case description="rejects a reused parent PID and finds a current direct child" name="Live process evidence.rejects a reused parent PID and finds a current direct child" time="0" asserts="0" success="False" result="Failure" executed="True">
+                <failure>
+                  <message>This test should run but it did not. Most likely a setup in some parent block failed.</message>
+                  <stack-trace />
+                </failure>
+              </test-case>
+            </results>
+          </test-suite>
+        </results>
+      </test-suite>
+    </results>
+  </test-suite>
+</test-results>

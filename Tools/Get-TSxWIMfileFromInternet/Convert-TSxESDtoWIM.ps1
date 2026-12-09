@@ -51,6 +51,8 @@ $download | .\Convert-TSxESDtoWIM.ps1 -Verbose
 .LINK
 	https://www.deploymentbunny.com
 #>
+#requires -Version 5.1
+#requires -RunAsAdministrator
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
 	[Parameter(ValueFromPipeline = $true)]
@@ -70,34 +72,12 @@ $Script:LogRootPath = Join-Path $env:TEMP 'Get-TSxWIMfileFromInternet'
 $Script:LogFilePath = Join-Path $Script:LogRootPath ("{0}.log" -f [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath))
 $Script:DismLogPath = Join-Path $Script:LogRootPath 'dism.log'
 
-function Write-TSxLog {
-	[CmdletBinding()]
-	param(
-		[Parameter(Mandatory = $true)]
-		[string]$Message,
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 
-		[ValidateSet('INFO', 'WARN', 'ERROR')]
-		[string]$Level = 'INFO',
-
-		[switch]$WriteVerbose
-	)
-
-	$timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
-	$entry = "$timestamp [$Level] $Message"
-	Add-Content -Path $Script:LogFilePath -Value $entry
-
-	if ($WriteVerbose -or $VerbosePreference -eq 'Continue') {
-		Write-Verbose $entry
-	}
-}
-
-if (-not (Test-Path -Path $Script:LogRootPath)) {
-	New-Item -Path $Script:LogRootPath -ItemType Directory -Force | Out-Null
-}
 Write-Verbose "[Convert-TSxESDtoWIM] Log root path: $Script:LogRootPath"
 Write-Verbose "[Convert-TSxESDtoWIM] Script log path: $Script:LogFilePath"
 Write-Verbose "[Convert-TSxESDtoWIM] DISM log path: $Script:DismLogPath"
-Write-TSxLog -Message 'Script start.' -WriteVerbose
+Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Script start.' -WriteVerbose
 
 function Write-TSxProgress {
 	[CmdletBinding()]
@@ -150,8 +130,7 @@ function Write-ConversionStatus {
 		[string]$Message
 	)
 
-	Write-Verbose "[Convert-TSxESDtoWIM] $Message"
-	Write-TSxLog -Message $Message
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message $Message -WriteVerbose
 }
 
 function Test-IsAdministrator {
@@ -178,7 +157,7 @@ function Resolve-EsdSourcePath {
 		throw 'No ESD path was provided. Pass -EsdPath or pipe an object with an EsdPath property.'
 	}
 
-	foreach ($propertyName in @('EsdPath', 'FilePath', 'FullName')) {
+	foreach ($propertyName in @('Path', 'EsdPath', 'FilePath', 'FullName')) {
 		$property = $InputObject.PSObject.Properties[$propertyName]
 		if ($property -and -not [string]::IsNullOrWhiteSpace([string]$property.Value)) {
 			return ([string]$property.Value).Trim()
@@ -216,18 +195,18 @@ function Test-SufficientDiskSpace {
 			$driveInfo = New-Object System.IO.DriveInfo($root)
 			$freeBytes = $driveInfo.AvailableFreeSpace
 		} catch {
-			Write-TSxLog -Level 'WARN' -Message "Unable to determine free space on $root. Skipping space check." -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "Unable to determine free space on $root. Skipping space check." -WriteVerbose
 			return
 		}
 	}
 
 	$requiredGB = [math]::Round($RequiredBytes / 1GB, 1)
 	$freeGB = [math]::Round($freeBytes / 1GB, 1)
-	Write-TSxLog -Message "Disk space check. Drive=$root Required=${requiredGB}GB Free=${freeGB}GB" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Disk space check. Drive=$root Required=${requiredGB}GB Free=${freeGB}GB" -WriteVerbose
 
 	if ($freeBytes -lt $RequiredBytes) {
 		$spaceMessage = "Insufficient disk space. Drive: $root Required: ${requiredGB} GB Available: ${freeGB} GB"
-		Write-TSxLog -Level 'ERROR' -Message $spaceMessage -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message $spaceMessage -WriteVerbose
 		throw $spaceMessage
 	}
 }
@@ -249,11 +228,11 @@ function Get-EsdImageInfo {
 		$quotedDismLogPath = '"{0}"' -f $Script:DismLogPath
 		$allArguments = @($Arguments + "/LogPath:$quotedDismLogPath")
 		$argumentText = ($allArguments | ForEach-Object { $_ -replace "`r", '\\r' -replace "`n", '\\n' }) -join ' '
-		Write-TSxLog -Message "Executing DISM command: dism.exe $argumentText" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Executing DISM command: dism.exe $argumentText" -WriteVerbose
 
 		$stdout = & dism.exe @allArguments 2>&1 | Out-String
 		$exitCode = $LASTEXITCODE
-		Write-TSxLog -Message "DISM command completed with exit code $exitCode." -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "DISM command completed with exit code $exitCode." -WriteVerbose
 
 		[PSCustomObject]@{
 			ExitCode = $exitCode
@@ -319,10 +298,10 @@ function Get-EsdImageInfo {
 		}
 
 		$images = @(ConvertFrom-DismWimInfoOutput -OutputText $dismResult.StdOut)
-		Write-TSxLog -Message "DISM /Get-WimInfo parsed for path: $EsdPath. ImageCount=$(@($images).Count)" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "DISM /Get-WimInfo parsed for path: $EsdPath. ImageCount=$(@($images).Count)" -WriteVerbose
 		return $images
 	} catch {
-		Write-TSxLog -Level 'ERROR' -Message "DISM image info command failed for path: $EsdPath. $($_.Exception.Message)" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "DISM image info command failed for path: $EsdPath. $($_.Exception.Message)" -WriteVerbose
 		throw "DISM failed while reading ESD metadata from $EsdPath. $($_.Exception.Message)"
 	}
 }
@@ -331,18 +310,23 @@ function Test-ExecutionPrerequisites {
 	[CmdletBinding()]
 	param()
 
-	if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
-		throw 'This script requires Windows PowerShell 5.1.'
-	}
-
-	$currentIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
-	$principal = New-Object Security.Principal.WindowsPrincipal($currentIdentity)
-	if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-		throw 'This script must be run from an elevated Windows PowerShell 5.1 session (Run as Administrator).'
+	if ($PSVersionTable.PSVersion.Major -notin @(5, 7) -or
+		($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -ne 1)) {
+		throw 'This script requires Windows PowerShell 5.1 or PowerShell 7.'
 	}
 
 	if (-not (Get-Command -Name Export-WindowsImage -ErrorAction SilentlyContinue)) {
-		throw 'Export-WindowsImage cmdlet is not available. Ensure the DISM PowerShell module is installed and available in this session.'
+		$dismModuleParameters = @{
+			Name        = 'Dism'
+			ErrorAction = 'Stop'
+		}
+		if ($PSVersionTable.PSVersion.Major -eq 7) {
+			$dismModuleParameters.UseWindowsPowerShell = $true
+		}
+		Import-Module @dismModuleParameters
+	}
+	if (-not (Get-Command -Name Export-WindowsImage -ErrorAction SilentlyContinue)) {
+		throw 'Export-WindowsImage cmdlet is not available after loading the DISM module.'
 	}
 }
 
@@ -364,12 +348,17 @@ function Convert-EsdPathToWim {
 		throw "ESD file not found: $EsdPath"
 	}
 
+	if ($WhatIfPreference) {
+		$null = $PSCmdlet.ShouldProcess($WimPath, 'Convert ESD to WIM')
+		return $null
+	}
+
 	Write-ConversionStatus "Preparing conversion. Source: $EsdPath | Destination: $WimPath"
 	Write-ConversionStatus "Resolved source ESD path: $([System.IO.Path]::GetFullPath($EsdPath))"
 	Write-ConversionStatus "Resolved destination WIM path: $([System.IO.Path]::GetFullPath($WimPath))"
 
 	if (-not (Test-IsAdministrator)) {
-		Write-TSxLog -Level 'ERROR' -Message 'Administrator privileges are required for ESD to WIM conversion.'
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message 'Administrator privileges are required for ESD to WIM conversion.'
 		throw 'Administrator privileges are required for ESD to WIM conversion. Start PowerShell as Administrator and run the command again.'
 	}
 
@@ -390,7 +379,8 @@ function Convert-EsdPathToWim {
 			Write-ConversionStatus "Creating destination directory: $wimDirectory"
 			New-Item -Path $wimDirectory -ItemType Directory -Force | Out-Null
 		} else {
-			Write-TSxLog -Message "Skipping destination directory creation due to WhatIf: $wimDirectory" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Destination directory creation was not approved: $wimDirectory" -WriteVerbose
+			return
 		}
 	} else {
 		Write-ConversionStatus "Destination directory already exists: $wimDirectory"
@@ -404,12 +394,13 @@ function Convert-EsdPathToWim {
 
 	if ((Test-Path -Path $WimPath) -and $Force) {
 		Write-ConversionStatus "Force enabled, removing existing WIM: $WimPath"
-		Write-TSxLog -Level 'WARN' -Message "Force enabled, removing WIM file: $WimPath"
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "Force enabled, removing WIM file: $WimPath"
 		Write-Verbose "Force specified, removing existing WIM file before conversion: $WimPath"
 		if ($PSCmdlet.ShouldProcess($WimPath, 'Remove existing WIM before conversion')) {
 			Remove-Item -Path $WimPath -Force
 		} else {
-			Write-TSxLog -Message "Skipping WIM removal due to WhatIf: $WimPath" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "WIM removal was not approved: $WimPath" -WriteVerbose
+			return
 		}
 	}
 
@@ -454,7 +445,7 @@ function Convert-EsdPathToWim {
 		$action = "Export index $imageIndex from $EsdPath"
 		if ($PSCmdlet.ShouldProcess($WimPath, $action)) {
 			try {
-				Write-TSxLog -Message "Executing Export-WindowsImage for index $imageIndex. Source=$EsdPath Destination=$WimPath DismLog=$Script:DismLogPath" -WriteVerbose
+				Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Executing Export-WindowsImage for index $imageIndex. Source=$EsdPath Destination=$WimPath DismLog=$Script:DismLogPath" -WriteVerbose
 
 				$exportJob = Start-Job -ScriptBlock {
 					param(
@@ -464,7 +455,14 @@ function Convert-EsdPathToWim {
 						[string]$LogPath
 					)
 
-					Import-Module Dism -ErrorAction Stop
+					$dismModuleParameters = @{
+						Name        = 'Dism'
+						ErrorAction = 'Stop'
+					}
+					if ($PSVersionTable.PSVersion.Major -eq 7) {
+						$dismModuleParameters.UseWindowsPowerShell = $true
+					}
+					Import-Module @dismModuleParameters
 					Export-WindowsImage -SourceImagePath $SourceImagePath -SourceIndex $SourceIndex -DestinationImagePath $DestinationImagePath -CompressionType Max -CheckIntegrity -LogPath $LogPath -ErrorAction Stop | Out-Null
 				} -ArgumentList $EsdPath, $imageIndex, $WimPath, $Script:DismLogPath
 
@@ -511,7 +509,7 @@ function Convert-EsdPathToWim {
 					throw "Export-WindowsImage failed while exporting index $imageIndex from $EsdPath. $jobError"
 				}
 
-				Write-TSxLog -Message "Export-WindowsImage completed for index $imageIndex." -WriteVerbose
+				Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Export-WindowsImage completed for index $imageIndex." -WriteVerbose
 				if (Test-Path -Path $WimPath -PathType Leaf) {
 					$finalWimSizeGB = [math]::Round(((Get-Item -Path $WimPath).Length / 1GB), 2)
 					Write-ConversionStatus "Current output WIM path: $WimPath (size: $finalWimSizeGB GB)"
@@ -521,13 +519,16 @@ function Convert-EsdPathToWim {
 				Write-TSxProgress -Id 1 -Activity 'Converting ESD to WIM' -Status "Completed $imageLabel ($currentImage of $totalImages)" -PercentComplete $percentComplete
 			} catch {
 				Complete-TSxProgress -Id 1 -Activity 'Converting ESD to WIM'
-				Write-TSxLog -Level 'ERROR' -Message "Export-WindowsImage failed for index $imageIndex. $($_.Exception.Message)"
+				Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "Export-WindowsImage failed for index $imageIndex. $($_.Exception.Message)"
 				throw "Export-WindowsImage failed while exporting index $imageIndex from $EsdPath. $($_.Exception.Message)"
 			} finally {
 				if ($null -ne $exportJob) {
 					Remove-Job -Job $exportJob -Force -ErrorAction SilentlyContinue
 				}
 			}
+		} else {
+			Complete-TSxProgress -Id 1 -Activity 'Converting ESD to WIM'
+			return
 		}
 	}
 
@@ -561,14 +562,17 @@ try {
 		$resolvedWimPath = if ([string]::IsNullOrWhiteSpace($WimPath)) { [System.IO.Path]::ChangeExtension($resolvedEsdPath, '.wim') } else { $WimPath.Trim() }
 		$requestedIndexes = @($Index | Where-Object { $null -ne $_ } | Select-Object -Unique)
 		$indexText = if ($requestedIndexes.Count -gt 0) { $requestedIndexes -join ',' } else { 'all' }
-		Write-TSxLog -Message "Resolved conversion job. EsdPath=[$resolvedEsdPath]; WimPath=[$resolvedWimPath]; Index=$indexText" -WriteVerbose
-		Write-TSxLog -Message "Starting conversion job for source '$resolvedEsdPath' to destination '$resolvedWimPath'." -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Resolved conversion job. EsdPath=[$resolvedEsdPath]; WimPath=[$resolvedWimPath]; Index=$indexText" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Starting conversion job for source '$resolvedEsdPath' to destination '$resolvedWimPath'." -WriteVerbose
 		$finalWimPath = Convert-EsdPathToWim -EsdPath $resolvedEsdPath -WimPath $resolvedWimPath -Index $Index -Force:$Force -WhatIf:$WhatIfPreference
+		if ([string]::IsNullOrWhiteSpace([string]$finalWimPath)) {
+			continue
+		}
 		Write-Output $finalWimPath
 	}
 } catch {
-	Write-TSxLog -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
 	throw
 } finally {
-	Write-TSxLog -Message 'Script end.' -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Script end.' -WriteVerbose
 }

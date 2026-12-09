@@ -1,6 +1,7 @@
+Import-Module -Name (Join-Path (Split-Path $PSScriptRoot -Parent) 'TSxLogging\TSxLogging.psd1') -ErrorAction Stop
+
 $functionFiles = @(
-    'Start-TSxLog.ps1',
-    'Write-TSxLog.ps1',
+    'Resolve-TSxTempPath.ps1',
     'Add-TSxUiOutput.ps1',
     'Test-TSxJobRunning.ps1',
     'Stop-TSxActiveDownloadJob.ps1',
@@ -23,7 +24,9 @@ $functionFiles = @(
     'Get-TSxMsuFiles.ps1',
     'Get-TSxOfflineWindowsPath.ps1',
     'Add-TSxPackagesToWim.ps1',
-    'Add-TSxPackagesToVhdx.ps1'
+    'Add-TSxPackagesToVhdx.ps1',
+    'Assert-TSxCliEnvironment.ps1',
+    'Import-TSxWindowsModule.ps1'
 )
 
 foreach ($functionFile in $functionFiles) {

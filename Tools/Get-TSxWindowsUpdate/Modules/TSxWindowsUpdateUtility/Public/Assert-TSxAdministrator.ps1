@@ -5,6 +5,6 @@ function Assert-TSxAdministrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = New-Object Security.Principal.WindowsPrincipal($identity)
     if (-not $principal.IsInRole([Security.Principal.WindowsBuiltinRole]::Administrator)) {
-        throw 'This script must be run in an elevated Windows PowerShell session (Run as Administrator).'
+        throw 'Run this script from an elevated Windows PowerShell 5.1 or PowerShell 7 session (Run as Administrator).'
     }
 }

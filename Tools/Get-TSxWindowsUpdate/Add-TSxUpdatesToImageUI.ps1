@@ -5,21 +5,24 @@
 .DESCRIPTION
     Provides a Windows Forms front end for Add-TSxUpdatesToImage.ps1.
     The UI supports selecting image path, update source path, WIM index, optional scratch directory,
-    and WhatIf execution, and persists last used values between launches.
+    temporary directory, and WhatIf execution, and persists last used values between launches.
 
 .PARAMETER Force
     When set, clears the current UI log file at startup.
+
+.PARAMETER TempPath
+    Directory for temporary servicing files. Defaults to the system temp directory.
 
 .EXAMPLE
     .\Add-TSxUpdatesToImageUI.ps1 -Verbose
 
 .NOTES
     FileName:    Add-TSxUpdatesToImageUI.ps1
-    Version:     1.0.4
+    Version:     1.0.5
     Author:      Mikael Nystrom
     Contact:     @mikael_nystrom
     Created:     2026-05-26
-    Updated:     2026-05-27
+    Updated:     2026-11-27
     Twitter:     @mikael_nystrom
 
     Disclaimer:
@@ -36,14 +39,19 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter()]
-    [switch]$Force
+    [switch]$Force,
+
+    [Parameter()]
+    [string]$TempPath
 )
 
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxWindowsUpdateUtility\TSxWindowsUpdateUtility.psd1') -Force -ErrorAction Stop
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$script:TempPath = Resolve-TSxTempPath -Path $TempPath
 $script:LogRootPath = Join-Path -Path $env:TEMP -ChildPath 'Get-TSxWindowsUpdate'
 $script:LogFilePath = Join-Path -Path $script:LogRootPath -ChildPath ('{0}.log' -f [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath))
 $script:SettingsDirectory = Join-Path -Path $script:LogRootPath -ChildPath 'Settings'
@@ -71,10 +79,11 @@ if (-not (Test-Path -Path $patchScriptPath)) {
 
 $scriptName = Split-Path -Path $PSCommandPath -Leaf
 Start-TSxLog -FilePath $script:LogFilePath -Force:$Force
-Write-TSxLog -Message ('{0} started' -f $scriptName)
-Write-TSxLog -Message ('Force: {0}' -f $Force.IsPresent)
-Write-TSxLog -Message ('Log root path: {0}' -f $script:LogRootPath)
-Write-TSxLog -Message ('Log path: {0}' -f $script:LogFilePath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('{0} started' -f $scriptName)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Force: {0}' -f $Force.IsPresent)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Temporary directory: {0}' -f $script:TempPath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Log root path: {0}' -f $script:LogRootPath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Log path: {0}' -f $script:LogFilePath)
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Add-TSxUpdatesToImage'
@@ -164,14 +173,14 @@ $buttonBrowseScratch.BackColor = $colorSecondaryButton
 $buttonBrowseScratch.ForeColor = $colorButtonText
 
 $labelIndex = New-Object System.Windows.Forms.Label
-$labelIndex.Location = New-Object System.Drawing.Point(12, 112)
+$labelIndex.Location = New-Object System.Drawing.Point(12, 144)
 $labelIndex.Size = New-Object System.Drawing.Size(100, 20)
 $labelIndex.Text = 'WIM Index'
 $labelIndex.Font = $fontMain
 $labelIndex.BackColor = [System.Drawing.Color]::White
 
 $numericIndex = New-Object System.Windows.Forms.NumericUpDown
-$numericIndex.Location = New-Object System.Drawing.Point(118, 108)
+$numericIndex.Location = New-Object System.Drawing.Point(118, 140)
 $numericIndex.Size = New-Object System.Drawing.Size(70, 23)
 $numericIndex.Minimum = 1
 $numericIndex.Maximum = 999
@@ -179,7 +188,7 @@ $numericIndex.Value = 1
 $numericIndex.Font = $fontMain
 
 $checkWhatIf = New-Object System.Windows.Forms.CheckBox
-$checkWhatIf.Location = New-Object System.Drawing.Point(208, 110)
+$checkWhatIf.Location = New-Object System.Drawing.Point(208, 142)
 $checkWhatIf.Size = New-Object System.Drawing.Size(120, 20)
 $checkWhatIf.Text = 'Use WhatIf'
 $checkWhatIf.Checked = $false
@@ -187,7 +196,7 @@ $checkWhatIf.Font = $fontMain
 $checkWhatIf.BackColor = [System.Drawing.Color]::White
 
 $progressOperation = New-Object System.Windows.Forms.ProgressBar
-$progressOperation.Location = New-Object System.Drawing.Point(12, 142)
+$progressOperation.Location = New-Object System.Drawing.Point(12, 174)
 $progressOperation.Size = New-Object System.Drawing.Size(1138, 18)
 $progressOperation.Anchor = 'Top,Left,Right'
 $progressOperation.Style = 'Continuous'
@@ -196,8 +205,8 @@ $progressOperation.Maximum = 100
 $progressOperation.Value = 0
 
 $textOutput = New-Object System.Windows.Forms.RichTextBox
-$textOutput.Location = New-Object System.Drawing.Point(12, 166)
-$textOutput.Size = New-Object System.Drawing.Size(1138, 472)
+$textOutput.Location = New-Object System.Drawing.Point(12, 198)
+$textOutput.Size = New-Object System.Drawing.Size(1138, 440)
 $textOutput.Anchor = 'Top,Bottom,Left,Right'
 $textOutput.ReadOnly = $true
 $textOutput.WordWrap = $false
@@ -224,6 +233,32 @@ $statusLabel.Font = $fontHeading
 [void]$form.Controls.Add($labelScratch)
 [void]$form.Controls.Add($textScratch)
 [void]$form.Controls.Add($buttonBrowseScratch)
+
+$labelTempPath = New-Object System.Windows.Forms.Label
+$labelTempPath.Location = New-Object System.Drawing.Point(12, 112)
+$labelTempPath.Size = New-Object System.Drawing.Size(150, 20)
+$labelTempPath.Text = 'Temp Directory'
+$labelTempPath.Font = $fontMain
+$labelTempPath.BackColor = [System.Drawing.Color]::White
+
+$textTempPath = New-Object System.Windows.Forms.TextBox
+$textTempPath.Location = New-Object System.Drawing.Point(166, 108)
+$textTempPath.Size = New-Object System.Drawing.Size(620, 23)
+$textTempPath.Text = $script:TempPath
+$textTempPath.Font = $fontMain
+
+$buttonBrowseTempPath = New-Object System.Windows.Forms.Button
+$buttonBrowseTempPath.Location = New-Object System.Drawing.Point(796, 106)
+$buttonBrowseTempPath.Size = New-Object System.Drawing.Size(90, 27)
+$buttonBrowseTempPath.Text = 'Temp...'
+$buttonBrowseTempPath.Font = $fontMain
+$buttonBrowseTempPath.BackColor = $colorSecondaryButton
+$buttonBrowseTempPath.ForeColor = $colorButtonText
+
+[void]$form.Controls.Add($labelTempPath)
+[void]$form.Controls.Add($textTempPath)
+[void]$form.Controls.Add($buttonBrowseTempPath)
+
 [void]$form.Controls.Add($labelIndex)
 [void]$form.Controls.Add($numericIndex)
 [void]$form.Controls.Add($checkWhatIf)
@@ -268,6 +303,18 @@ $buttonBrowseScratch.Add_Click({
     }
 })
 
+$buttonBrowseTempPath.Add_Click({
+    $folderDialog = New-Object System.Windows.Forms.FolderBrowserDialog
+    $folderDialog.Description = 'Select temporary directory for servicing files'
+    if (-not [string]::IsNullOrWhiteSpace($textTempPath.Text) -and (Test-Path -LiteralPath $textTempPath.Text -PathType Container)) {
+        $folderDialog.SelectedPath = $textTempPath.Text
+    }
+
+    if ($folderDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+        $textTempPath.Text = $folderDialog.SelectedPath
+    }
+})
+
 $buttonInject.Add_Click({
     try {
         $imagePath = $textImage.Text.Trim()
@@ -306,6 +353,10 @@ $buttonInject.Add_Click({
             return
         }
 
+        $tempPath = Resolve-TSxTempPath -Path $textTempPath.Text
+        $textTempPath.Text = $tempPath
+        $script:TempPath = $tempPath
+
         $operationText = 'Inject updates into image'
         if ($PSCmdlet.ShouldProcess($imagePath, $operationText)) {
             $statusLabel.Text = 'Injecting updates...'
@@ -314,13 +365,14 @@ $buttonInject.Add_Click({
             $buttonInject.Enabled = $false
             [System.Windows.Forms.Application]::DoEvents()
 
-            Add-TSxUiOutput -Message ('Starting patch operation: Image={0}, Updates={1}, Index={2}, WhatIf={3}' -f $imagePath, $updatePath, $indexValue, $checkWhatIf.Checked)
-            Write-TSxLog -Message ('Starting patch operation: Image={0}, Updates={1}, Index={2}, WhatIf={3}' -f $imagePath, $updatePath, $indexValue, $checkWhatIf.Checked)
+            Add-TSxUiOutput -Message ('Starting patch operation: Image={0}, Updates={1}, Index={2}, TempPath={3}, WhatIf={4}' -f $imagePath, $updatePath, $indexValue, $tempPath, $checkWhatIf.Checked)
+            Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Starting patch operation: Image={0}, Updates={1}, Index={2}, TempPath={3}, WhatIf={4}' -f $imagePath, $updatePath, $indexValue, $tempPath, $checkWhatIf.Checked)
 
             $invokeParams = @{
                 Image      = $imagePath
                 UpdatePath = $updatePath
                 Index      = $indexValue
+                TempPath   = $tempPath
                 WhatIf     = $checkWhatIf.Checked
                 Verbose    = $true
             }
@@ -333,11 +385,11 @@ $buttonInject.Add_Click({
             $resultObject = $null
             foreach ($outputItem in $scriptOutput) {
                 if ($outputItem -is [System.Management.Automation.VerboseRecord]) {
-                    Write-TSxLog -Message $outputItem.Message
+                    Write-TSxLog -LogFilePath $script:LogFilePath -Message $outputItem.Message
                     Add-TSxUiOutput -Level 'VERBOSE' -Message $outputItem.Message
                 }
                 elseif ($outputItem -is [System.Management.Automation.WarningRecord]) {
-                    Write-TSxLog -Level 'WARN' -Message $outputItem.Message
+                    Write-TSxLog -LogFilePath $script:LogFilePath -Level 'WARN' -Message $outputItem.Message
                     Add-TSxUiOutput -Level 'WARN' -Message $outputItem.Message
                 }
                 elseif ($outputItem -is [System.Management.Automation.ErrorRecord]) {
@@ -351,10 +403,10 @@ $buttonInject.Add_Click({
                 }
             }
 
-            if ($resultObject -and $resultObject.PSObject.Properties['Image']) {
-                $summary = 'Completed: Image={0}; Type={1}; PackagesApplied={2}' -f [string]$resultObject.Image, [string]$resultObject.Type, [string]$resultObject.PackagesApplied
+            if ($resultObject -is [string] -and -not [string]::IsNullOrWhiteSpace($resultObject)) {
+                $summary = 'Completed: Image={0}' -f $resultObject
                 Add-TSxUiOutput -Message $summary
-                Write-TSxLog -Message $summary
+                Write-TSxLog -LogFilePath $script:LogFilePath -Message $summary
             }
 
             $statusLabel.Text = 'Completed'
@@ -362,7 +414,7 @@ $buttonInject.Add_Click({
         }
     }
     catch {
-        Write-TSxLog -Level 'ERROR' -Message $_.Exception.Message
+        Write-TSxLog -LogFilePath $script:LogFilePath -Level 'ERROR' -Message $_.Exception.Message
         Add-TSxUiOutput -Level 'ERROR' -Message $_.Exception.Message
         $statusLabel.Text = 'Failed'
         [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Operation Failed', 'OK', 'Error') | Out-Null
@@ -389,6 +441,13 @@ if ($loadedSettings) {
         $textScratch.Text = [string]$loadedSettings.ScratchDirectory
     }
 
+    if (-not $PSBoundParameters.ContainsKey('TempPath') -and
+        $loadedSettings.PSObject.Properties.Name -contains 'TempPath' -and
+        -not [string]::IsNullOrWhiteSpace([string]$loadedSettings.TempPath)) {
+        $textTempPath.Text = [string]$loadedSettings.TempPath
+        $script:TempPath = Resolve-TSxTempPath -Path $textTempPath.Text
+    }
+
     if ($null -ne $loadedSettings.Index) {
         $loadedIndex = [int]$loadedSettings.Index
         if ($loadedIndex -lt $numericIndex.Minimum) {
@@ -405,19 +464,22 @@ if ($loadedSettings) {
     }
 }
 
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Temporary directory selected: {0}' -f $script:TempPath)
+
 $form.Add_FormClosing({
     try {
         $settings = [pscustomobject]@{
             ImagePath        = $textImage.Text.Trim()
             UpdatePath       = $textUpdatePath.Text.Trim()
             ScratchDirectory = $textScratch.Text.Trim()
+            TempPath         = $textTempPath.Text.Trim()
             Index            = [int]$numericIndex.Value
             UseWhatIf        = $checkWhatIf.Checked
         }
         Save-TSxUiSettings -SettingsDirectory $script:SettingsDirectory -SettingsFile $script:SettingsFile -Settings $settings
     }
     catch {
-        Write-TSxLog -Level 'WARN' -Message ('Failed to persist UI settings during close. Error: {0}' -f $_.Exception.Message)
+        Write-TSxLog -LogFilePath $script:LogFilePath -Level 'WARN' -Message ('Failed to persist UI settings during close. Error: {0}' -f $_.Exception.Message)
     }
 })
 

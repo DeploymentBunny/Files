@@ -5,21 +5,24 @@
 .DESCRIPTION
     Provides a Windows Forms front end for Microsoft Update Catalog searches and download execution.
     The UI supports category selection, architecture selection, and Force behavior,
-    and persists the last used values so the next launch restores the prior session.
+    configurable temporary storage, and persists the last used values so the next launch restores the prior session.
 
 .PARAMETER Force
     When set, clears the current log file and forces overwrite behavior in downstream download calls.
+
+.PARAMETER TempPath
+    Directory for temporary working files. Defaults to the system temp directory.
 
 .EXAMPLE
     .\Get-TSxWindowsUpdateUI.ps1 -Verbose
 
 .NOTES
     FileName:    Get-TSxWindowsUpdateUI.ps1
-    Version:     1.2.45
+    Version:     1.2.46
     Author:      Mikael Nystrom
     Contact:     @mikael_nystrom
     Created:     2026-05-22
-    Updated:     2026-05-27
+    Updated:     2026-11-27
     Twitter:     @mikael_nystrom
 
     Disclaimer:
@@ -36,14 +39,19 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter()]
-    [switch]$Force
+    [switch]$Force,
+
+    [Parameter()]
+    [string]$TempPath
 )
 
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxWindowsUpdateUtility\TSxWindowsUpdateUtility.psd1') -Force -ErrorAction Stop
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$script:TempPath = Resolve-TSxTempPath -Path $TempPath
 $script:LogRootPath = Join-Path -Path $env:TEMP -ChildPath 'Get-TSxWindowsUpdate'
 $script:LogFilePath = Join-Path -Path $script:LogRootPath -ChildPath ('{0}.log' -f [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath))
 $script:SettingsDirectory = Join-Path -Path $script:LogRootPath -ChildPath 'Settings'
@@ -79,10 +87,11 @@ if (-not (Test-Path -Path $downloadScriptPath)) {
 
 $scriptName = Split-Path -Path $PSCommandPath -Leaf
 Start-TSxLog -FilePath $script:LogFilePath -Force:$Force
-Write-TSxLog -Message ('{0} started' -f $scriptName)
-Write-TSxLog -Message ('Force: {0}' -f $Force.IsPresent)
-Write-TSxLog -Message ('Log root path: {0}' -f $script:LogRootPath)
-Write-TSxLog -Message ('Log path: {0}' -f $script:LogFilePath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('{0} started' -f $scriptName)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Force: {0}' -f $Force.IsPresent)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Temporary directory: {0}' -f $script:TempPath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Log root path: {0}' -f $script:LogRootPath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Log path: {0}' -f $script:LogFilePath)
 Add-TSxUiOutput -Message ('{0} started' -f $scriptName)
 Add-TSxUiOutput -Message ('Log path: {0}' -f $script:LogFilePath)
 
@@ -158,7 +167,7 @@ $buttonClearSelection.BackColor = $colorSecondaryButton
 $buttonClearSelection.ForeColor = $colorButtonText
 
 $checkForce = New-Object System.Windows.Forms.CheckBox
-$checkForce.Location = New-Object System.Drawing.Point(492, 92)
+$checkForce.Location = New-Object System.Drawing.Point(492, 126)
 $checkForce.Size = New-Object System.Drawing.Size(150, 20)
 $checkForce.Text = 'Force overwrite'
 $checkForce.Checked = $Force.IsPresent
@@ -166,7 +175,7 @@ $checkForce.Font = $fontMain
 $checkForce.BackColor = [System.Drawing.Color]::White
 
 $checkVerbose = New-Object System.Windows.Forms.CheckBox
-$checkVerbose.Location = New-Object System.Drawing.Point(492, 70)
+$checkVerbose.Location = New-Object System.Drawing.Point(492, 104)
 $checkVerbose.Size = New-Object System.Drawing.Size(130, 20)
 $checkVerbose.Text = 'Verbose output'
 $checkVerbose.Checked = $false
@@ -174,7 +183,7 @@ $checkVerbose.Font = $fontMain
 $checkVerbose.BackColor = [System.Drawing.Color]::White
 
 $checkLatestOnly = New-Object System.Windows.Forms.CheckBox
-$checkLatestOnly.Location = New-Object System.Drawing.Point(642, 70)
+$checkLatestOnly.Location = New-Object System.Drawing.Point(642, 104)
 $checkLatestOnly.Size = New-Object System.Drawing.Size(120, 20)
 $checkLatestOnly.Text = 'Latest only'
 $checkLatestOnly.Checked = $false
@@ -182,7 +191,7 @@ $checkLatestOnly.Font = $fontMain
 $checkLatestOnly.BackColor = [System.Drawing.Color]::White
 
 $checkUseLegacyTranser = New-Object System.Windows.Forms.CheckBox
-$checkUseLegacyTranser.Location = New-Object System.Drawing.Point(642, 92)
+$checkUseLegacyTranser.Location = New-Object System.Drawing.Point(642, 126)
 $checkUseLegacyTranser.Size = New-Object System.Drawing.Size(180, 20)
 $checkUseLegacyTranser.Text = 'Use legacy transfer'
 $checkUseLegacyTranser.Checked = $false
@@ -190,7 +199,7 @@ $checkUseLegacyTranser.Font = $fontMain
 $checkUseLegacyTranser.BackColor = [System.Drawing.Color]::White
 
 $checkIncludeCumulative = New-Object System.Windows.Forms.CheckBox
-$checkIncludeCumulative.Location = New-Object System.Drawing.Point(12, 70)
+$checkIncludeCumulative.Location = New-Object System.Drawing.Point(12, 104)
 $checkIncludeCumulative.Size = New-Object System.Drawing.Size(150, 20)
 $checkIncludeCumulative.Text = 'Include LCU'
 $checkIncludeCumulative.Checked = $true
@@ -198,7 +207,7 @@ $checkIncludeCumulative.Font = $fontMain
 $checkIncludeCumulative.BackColor = [System.Drawing.Color]::White
 
 $checkIncludeDotNet = New-Object System.Windows.Forms.CheckBox
-$checkIncludeDotNet.Location = New-Object System.Drawing.Point(172, 70)
+$checkIncludeDotNet.Location = New-Object System.Drawing.Point(172, 104)
 $checkIncludeDotNet.Size = New-Object System.Drawing.Size(150, 20)
 $checkIncludeDotNet.Text = 'Include .NET CU'
 $checkIncludeDotNet.Checked = $true
@@ -206,7 +215,7 @@ $checkIncludeDotNet.Font = $fontMain
 $checkIncludeDotNet.BackColor = [System.Drawing.Color]::White
 
 $checkIncludeSSU = New-Object System.Windows.Forms.CheckBox
-$checkIncludeSSU.Location = New-Object System.Drawing.Point(332, 70)
+$checkIncludeSSU.Location = New-Object System.Drawing.Point(332, 104)
 $checkIncludeSSU.Size = New-Object System.Drawing.Size(150, 20)
 $checkIncludeSSU.Text = 'Include SSU'
 $checkIncludeSSU.Checked = $true
@@ -214,7 +223,7 @@ $checkIncludeSSU.Font = $fontMain
 $checkIncludeSSU.BackColor = [System.Drawing.Color]::White
 
 $checkIncludeDefender = New-Object System.Windows.Forms.CheckBox
-$checkIncludeDefender.Location = New-Object System.Drawing.Point(332, 92)
+$checkIncludeDefender.Location = New-Object System.Drawing.Point(332, 126)
 $checkIncludeDefender.Size = New-Object System.Drawing.Size(150, 20)
 $checkIncludeDefender.Text = 'Include Defender'
 $checkIncludeDefender.Checked = $false
@@ -222,7 +231,7 @@ $checkIncludeDefender.Font = $fontMain
 $checkIncludeDefender.BackColor = [System.Drawing.Color]::White
 
 $checkIncludeEdge = New-Object System.Windows.Forms.CheckBox
-$checkIncludeEdge.Location = New-Object System.Drawing.Point(12, 92)
+$checkIncludeEdge.Location = New-Object System.Drawing.Point(12, 126)
 $checkIncludeEdge.Size = New-Object System.Drawing.Size(150, 20)
 $checkIncludeEdge.Text = 'Include Edge'
 $checkIncludeEdge.Checked = $false
@@ -230,7 +239,7 @@ $checkIncludeEdge.Font = $fontMain
 $checkIncludeEdge.BackColor = [System.Drawing.Color]::White
 
 $checkIncludePreview = New-Object System.Windows.Forms.CheckBox
-$checkIncludePreview.Location = New-Object System.Drawing.Point(172, 92)
+$checkIncludePreview.Location = New-Object System.Drawing.Point(172, 126)
 $checkIncludePreview.Size = New-Object System.Drawing.Size(150, 20)
 $checkIncludePreview.Text = 'Include Preview'
 $checkIncludePreview.Checked = $false
@@ -247,7 +256,8 @@ $labelPath.BackColor = [System.Drawing.Color]::White
 $textPath = New-Object System.Windows.Forms.TextBox
 $textPath.Location = New-Object System.Drawing.Point(166, 44)
 $textPath.Size = New-Object System.Drawing.Size(524, 23)
-$textPath.Text = (Join-Path -Path $env:TEMP -ChildPath 'TSxCatalogDownloads')
+$script:DefaultDownloadPath = Join-Path -Path $script:TempPath -ChildPath 'TSxCatalogDownloads'
+$textPath.Text = $script:DefaultDownloadPath
 $textPath.Font = $fontMain
 
 $buttonBrowse = New-Object System.Windows.Forms.Button
@@ -275,6 +285,34 @@ $buttonAbort.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#D64541')
 $buttonAbort.ForeColor = [System.Drawing.Color]::White
 $buttonAbort.Enabled = $false
 
+$labelTempPath = New-Object System.Windows.Forms.Label
+$labelTempPath.Location = New-Object System.Drawing.Point(12, 80)
+$labelTempPath.Size = New-Object System.Drawing.Size(150, 20)
+$labelTempPath.Text = 'Temp Directory'
+$labelTempPath.Font = $fontMain
+$labelTempPath.BackColor = [System.Drawing.Color]::White
+
+$textTempPath = New-Object System.Windows.Forms.TextBox
+$textTempPath.Location = New-Object System.Drawing.Point(166, 76)
+$textTempPath.Size = New-Object System.Drawing.Size(620, 23)
+$textTempPath.Text = $script:TempPath
+$textTempPath.Font = $fontMain
+
+$buttonBrowseTempPath = New-Object System.Windows.Forms.Button
+$buttonBrowseTempPath.Location = New-Object System.Drawing.Point(796, 74)
+$buttonBrowseTempPath.Size = New-Object System.Drawing.Size(90, 27)
+$buttonBrowseTempPath.Text = 'Temp...'
+$buttonBrowseTempPath.Font = $fontMain
+$buttonBrowseTempPath.BackColor = $colorSecondaryButton
+$buttonBrowseTempPath.ForeColor = $colorButtonText
+
+$textTempPath.Add_TextChanged({
+    if ($textPath.Text.Trim() -eq $script:DefaultDownloadPath -and -not [string]::IsNullOrWhiteSpace($textTempPath.Text)) {
+        $script:DefaultDownloadPath = Join-Path -Path $textTempPath.Text.Trim() -ChildPath 'TSxCatalogDownloads'
+        $textPath.Text = $script:DefaultDownloadPath
+    }
+})
+
 $buttonClose = New-Object System.Windows.Forms.Button
 $buttonClose.Location = New-Object System.Drawing.Point(1060, 646)
 $buttonClose.Size = New-Object System.Drawing.Size(90, 27)
@@ -285,7 +323,7 @@ $buttonClose.ForeColor = $colorButtonText
 $buttonClose.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
 
 $progressDownloads = New-Object System.Windows.Forms.ProgressBar
-$progressDownloads.Location = New-Object System.Drawing.Point(12, 118)
+$progressDownloads.Location = New-Object System.Drawing.Point(12, 152)
 $progressDownloads.Size = New-Object System.Drawing.Size(1138, 18)
 $progressDownloads.Anchor = 'Top,Left,Right'
 $progressDownloads.Style = 'Continuous'
@@ -295,11 +333,11 @@ $progressDownloads.Value = 0
 $progressDownloads.Visible = $false
 
 $splitMain = New-Object System.Windows.Forms.SplitContainer
-$splitMain.Location = New-Object System.Drawing.Point(12, 142)
-$splitMain.Size = New-Object System.Drawing.Size(1138, 496)
+$splitMain.Location = New-Object System.Drawing.Point(12, 176)
+$splitMain.Size = New-Object System.Drawing.Size(1138, 462)
 $splitMain.Anchor = 'Top,Bottom,Left,Right'
 $splitMain.Orientation = 'Horizontal'
-$splitMain.SplitterDistance = 374
+$splitMain.SplitterDistance = 340
 
 $gridUpdates = New-Object System.Windows.Forms.DataGridView
 $gridUpdates.Dock = 'Fill'
@@ -405,6 +443,9 @@ $statusLabel.Font = $fontHeading
 [void]$form.Controls.Add($buttonBrowse)
 [void]$form.Controls.Add($buttonDownload)
 [void]$form.Controls.Add($buttonAbort)
+[void]$form.Controls.Add($labelTempPath)
+[void]$form.Controls.Add($textTempPath)
+[void]$form.Controls.Add($buttonBrowseTempPath)
 [void]$form.Controls.Add($buttonClose)
 [void]$form.Controls.Add($checkIncludeCumulative)
 [void]$form.Controls.Add($checkIncludeDotNet)
@@ -470,6 +511,17 @@ $buttonBrowse.Add_Click({
         }
     })
 
+$buttonBrowseTempPath.Add_Click({
+        $folderDialog = New-Object System.Windows.Forms.FolderBrowserDialog
+        $folderDialog.Description = 'Select temporary directory for working files'
+        if (-not [string]::IsNullOrWhiteSpace($textTempPath.Text) -and (Test-Path -LiteralPath $textTempPath.Text -PathType Container)) {
+            $folderDialog.SelectedPath = $textTempPath.Text
+        }
+        if ($folderDialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            $textTempPath.Text = $folderDialog.SelectedPath
+        }
+    })
+
 $buttonClose.Add_Click({
         $form.Close()
     })
@@ -493,9 +545,13 @@ $buttonSearch.Add_Click({
                 return
             }
 
+            $tempPath = Resolve-TSxTempPath -Path $textTempPath.Text
+            $textTempPath.Text = $tempPath
+            $script:TempPath = $tempPath
+
             $statusLabel.Text = 'Searching updates...'
             [System.Windows.Forms.Application]::DoEvents()
-            Write-TSxLog -Message ('Searching updates for {0} ({1})' -f $osText, $architecture)
+            Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Searching updates for {0} ({1})' -f $osText, $architecture)
             Add-TSxUiOutput -Message ('Searching updates for {0} ({1})' -f $osText, $architecture)
 
             $statusLabel.Text = 'Searching updates (collecting catalog progress in UI)...'
@@ -520,13 +576,14 @@ $buttonSearch.Add_Click({
                         [bool]$IncludeDefender,
                         [bool]$IncludeEdge,
                         [bool]$IncludePreview,
-                        [bool]$UseVerbose
+                        [bool]$UseVerbose,
+                        [string]$TempPath
                     )
 
                     $env:TSX_EXECUTION_CONTEXT = 'Wrapper'
                     $ProgressPreference = 'SilentlyContinue'
-                    & $ListScriptPath -OperatingSystem $OperatingSystem -Architecture $Architecture -LatestOnly:$LatestOnly -Force:$Force -IncludeCumulative:$IncludeCumulative -IncludeDotNet:$IncludeDotNet -IncludeSSU:$IncludeSSU -IncludeDefender:$IncludeDefender -IncludeEdge:$IncludeEdge -IncludePreview:$IncludePreview -NoProgress:$true -UiProgress:$true -InformationAction Continue -Verbose:$UseVerbose 4>&1 6>&1
-                } -ArgumentList $listScriptPath, $osText, $architecture, $checkLatestOnly.Checked, $checkForce.Checked, $checkIncludeCumulative.Checked, $checkIncludeDotNet.Checked, $checkIncludeSSU.Checked, $checkIncludeDefender.Checked, $checkIncludeEdge.Checked, $checkIncludePreview.Checked, $checkVerbose.Checked
+                    & $ListScriptPath -OperatingSystem $OperatingSystem -Architecture $Architecture -LatestOnly:$LatestOnly -Force:$Force -IncludeCumulative:$IncludeCumulative -IncludeDotNet:$IncludeDotNet -IncludeSSU:$IncludeSSU -IncludeDefender:$IncludeDefender -IncludeEdge:$IncludeEdge -IncludePreview:$IncludePreview -TempPath $TempPath -NoProgress:$true -UiProgress:$true -InformationAction Continue -Verbose:$UseVerbose 4>&1 6>&1
+                } -ArgumentList $listScriptPath, $osText, $architecture, $checkLatestOnly.Checked, $checkForce.Checked, $checkIncludeCumulative.Checked, $checkIncludeDotNet.Checked, $checkIncludeSSU.Checked, $checkIncludeDefender.Checked, $checkIncludeEdge.Checked, $checkIncludePreview.Checked, $checkVerbose.Checked, $script:TempPath
 
                 $searchStartedAt = Get-Date
                 $lastSearchHeartbeat = $searchStartedAt
@@ -535,11 +592,11 @@ $buttonSearch.Add_Click({
                     $streamItems = @(Receive-Job -Job $searchJob -ErrorAction Stop)
                     foreach ($outputItem in $streamItems) {
                         if ($outputItem -is [System.Management.Automation.VerboseRecord]) {
-                            Write-TSxLog -Message $outputItem.Message
+                            Write-TSxLog -LogFilePath $script:LogFilePath -Message $outputItem.Message
                             Add-TSxUiOutput -Level 'VERBOSE' -Message $outputItem.Message
                         }
                         elseif ($outputItem -is [System.Management.Automation.WarningRecord]) {
-                            Write-TSxLog -Level 'WARN' -Message $outputItem.Message
+                            Write-TSxLog -LogFilePath $script:LogFilePath -Level 'WARN' -Message $outputItem.Message
                             Add-TSxUiOutput -Level 'WARN' -Message $outputItem.Message
                         }
                         elseif ($outputItem -is [System.Management.Automation.ErrorRecord]) {
@@ -566,11 +623,11 @@ $buttonSearch.Add_Click({
                 $streamItems = @(Receive-Job -Job $searchJob -ErrorAction Stop)
                 foreach ($outputItem in $streamItems) {
                     if ($outputItem -is [System.Management.Automation.VerboseRecord]) {
-                        Write-TSxLog -Message $outputItem.Message
+                        Write-TSxLog -LogFilePath $script:LogFilePath -Message $outputItem.Message
                         Add-TSxUiOutput -Level 'VERBOSE' -Message $outputItem.Message
                     }
                     elseif ($outputItem -is [System.Management.Automation.WarningRecord]) {
-                        Write-TSxLog -Level 'WARN' -Message $outputItem.Message
+                        Write-TSxLog -LogFilePath $script:LogFilePath -Level 'WARN' -Message $outputItem.Message
                         Add-TSxUiOutput -Level 'WARN' -Message $outputItem.Message
                     }
                     elseif ($outputItem -is [System.Management.Automation.ErrorRecord]) {
@@ -639,12 +696,12 @@ $buttonSearch.Add_Click({
                 }
             }
 
-            Write-TSxLog -Message ('Search returned {0} update(s)' -f $updates.Count)
+            Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Search returned {0} update(s)' -f $updates.Count)
             Add-TSxUiOutput -Message ('Search returned {0} update(s)' -f $updates.Count)
             $statusLabel.Text = ('Found {0} updates' -f $updates.Count)
         }
         catch {
-            Write-TSxLog -Level 'ERROR' -Message $_.Exception.Message
+            Write-TSxLog -LogFilePath $script:LogFilePath -Level 'ERROR' -Message $_.Exception.Message
             $statusLabel.Text = 'Search failed'
             [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Search Failed', 'OK', 'Error') | Out-Null
         }
@@ -718,7 +775,12 @@ $buttonDownload.Add_Click({
                 return
             }
 
-            Write-TSxLog -Message ('Starting download for {0} selected update(s)' -f $selectedUpdateCount)
+            $tempPath = Resolve-TSxTempPath -Path $textTempPath.Text
+            $textTempPath.Text = $tempPath
+            $script:TempPath = $tempPath
+            $downloadPath = $textPath.Text.Trim()
+
+            Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Starting download for {0} selected update(s)' -f $selectedUpdateCount)
             Add-TSxUiOutput -Message ('Starting download for {0} selected update(s)' -f $selectedUpdateCount)
             Add-TSxUiOutput -Message ('Transfer mode: {0}' -f $(if ($checkUseLegacyTranser.Checked) { 'Legacy HTTP' } else { 'BITS with fallback' }))
             $statusLabel.Text = ('Downloading {0} updates...' -f $selectedUpdateCount)
@@ -763,13 +825,14 @@ $buttonDownload.Add_Click({
                                 [string]$DownloadPath,
                                 [bool]$UseForce,
                                 [bool]$UseVerbose,
-                                [bool]$UseLegacyTranser
+                                [bool]$UseLegacyTranser,
+                                [string]$TempPath
                             )
 
                             $env:TSX_EXECUTION_CONTEXT = 'Wrapper'
                             $ProgressPreference = 'SilentlyContinue'
-                            $SelectedUpdate | & $DownloadScriptPath -Path $DownloadPath -WhatIf:$false -Force:$UseForce -Verbose:$UseVerbose -UiProgress:$true -NoProgress:$true -UseLegacyTranser:$UseLegacyTranser -InformationAction Continue 4>&1 6>&1
-                        } -ArgumentList $downloadScriptPath, $selectedUpdate, $downloadPath, $checkForce.Checked, $checkVerbose.Checked, $checkUseLegacyTranser.Checked
+                            $SelectedUpdate | & $DownloadScriptPath -Path $DownloadPath -TempPath $TempPath -WhatIf:$false -Force:$UseForce -Verbose:$UseVerbose -UiProgress:$true -NoProgress:$true -UseLegacyTranser:$UseLegacyTranser -InformationAction Continue 4>&1 6>&1
+                        } -ArgumentList $downloadScriptPath, $selectedUpdate, $downloadPath, $checkForce.Checked, $checkVerbose.Checked, $checkUseLegacyTranser.Checked, $script:TempPath
 
                         $downloadStartedAt = Get-Date
                         $lastDownloadHeartbeat = $downloadStartedAt
@@ -783,11 +846,11 @@ $buttonDownload.Add_Click({
                             $streamItems = @(Receive-Job -Job $activeJobSnapshot -ErrorAction SilentlyContinue)
                             foreach ($outputItem in $streamItems) {
                                 if ($outputItem -is [System.Management.Automation.VerboseRecord]) {
-                                    Write-TSxLog -Message $outputItem.Message
+                                    Write-TSxLog -LogFilePath $script:LogFilePath -Message $outputItem.Message
                                     Add-TSxUiOutput -Level 'VERBOSE' -Message $outputItem.Message
                                 }
                                 elseif ($outputItem -is [System.Management.Automation.WarningRecord]) {
-                                    Write-TSxLog -Level 'WARN' -Message $outputItem.Message
+                                    Write-TSxLog -LogFilePath $script:LogFilePath -Level 'WARN' -Message $outputItem.Message
                                     Add-TSxUiOutput -Level 'WARN' -Message $outputItem.Message
                                 }
                                 elseif ($outputItem -is [System.Management.Automation.ErrorRecord]) {
@@ -826,11 +889,11 @@ $buttonDownload.Add_Click({
                         }
                         foreach ($outputItem in $streamItems) {
                             if ($outputItem -is [System.Management.Automation.VerboseRecord]) {
-                                Write-TSxLog -Message $outputItem.Message
+                                Write-TSxLog -LogFilePath $script:LogFilePath -Message $outputItem.Message
                                 Add-TSxUiOutput -Level 'VERBOSE' -Message $outputItem.Message
                             }
                             elseif ($outputItem -is [System.Management.Automation.WarningRecord]) {
-                                Write-TSxLog -Level 'WARN' -Message $outputItem.Message
+                                Write-TSxLog -LogFilePath $script:LogFilePath -Level 'WARN' -Message $outputItem.Message
                                 Add-TSxUiOutput -Level 'WARN' -Message $outputItem.Message
                             }
                             elseif ($outputItem -is [System.Management.Automation.ErrorRecord]) {
@@ -872,7 +935,7 @@ $buttonDownload.Add_Click({
                 $skippedCount = @($downloadResults | Where-Object { $_.PSObject.Properties['WasSkipped'] -and [bool]$_.WasSkipped }).Count
                 $missingResultCount = [Math]::Max(0, ($selectedUpdateCount - $processedCount))
 
-                Write-TSxLog -Message ('Download summary: Selected={0}, ResultObjects={1}, Downloaded={2}, Skipped={3}, MissingResult={4}' -f $selectedUpdateCount, $processedCount, $downloadedCount, $skippedCount, $missingResultCount)
+                Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Download summary: Selected={0}, ResultObjects={1}, Downloaded={2}, Skipped={3}, MissingResult={4}' -f $selectedUpdateCount, $processedCount, $downloadedCount, $skippedCount, $missingResultCount)
                 Add-TSxUiOutput -Message ('Download summary: Selected={0}, Downloaded={1}, Skipped={2}, MissingResult={3}' -f $selectedUpdateCount, $downloadedCount, $skippedCount, $missingResultCount)
                 if ($wasAborted) {
                     $statusLabel.Text = ('Aborted. Selected {0}, Downloaded {1}, Skipped {2}.' -f $selectedUpdateCount, $downloadedCount, $skippedCount)
@@ -891,7 +954,7 @@ $buttonDownload.Add_Click({
             }
         }
         catch {
-            Write-TSxLog -Level 'ERROR' -Message $_.Exception.Message
+            Write-TSxLog -LogFilePath $script:LogFilePath -Level 'ERROR' -Message $_.Exception.Message
             Add-TSxUiOutput -Level 'ERROR' -Message $_.Exception.Message
             $statusLabel.Text = 'Download failed'
             [System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'Download Failed', 'OK', 'Error') | Out-Null
@@ -907,6 +970,13 @@ $buttonDownload.Add_Click({
 
 $loadedSettings = Import-TSxUiSettings -SettingsFile $script:SettingsFile
 if ($loadedSettings) {
+    if (-not $PSBoundParameters.ContainsKey('TempPath') -and
+        $loadedSettings.PSObject.Properties.Name -contains 'TempPath' -and
+        -not [string]::IsNullOrWhiteSpace([string]$loadedSettings.TempPath)) {
+        $textTempPath.Text = [string]$loadedSettings.TempPath
+        $script:TempPath = Resolve-TSxTempPath -Path $textTempPath.Text
+    }
+
     if (-not [string]::IsNullOrWhiteSpace([string]$loadedSettings.OperatingSystem)) {
         $textOS.Text = [string]$loadedSettings.OperatingSystem
     }
@@ -916,7 +986,16 @@ if ($loadedSettings) {
     }
 
     if (-not [string]::IsNullOrWhiteSpace([string]$loadedSettings.DownloadPath)) {
-        $textPath.Text = [string]$loadedSettings.DownloadPath
+        $savedDownloadPath = [string]$loadedSettings.DownloadPath
+        $savedTempPath = $env:TEMP
+        if ($loadedSettings.PSObject.Properties.Name -contains 'TempPath' -and
+            -not [string]::IsNullOrWhiteSpace([string]$loadedSettings.TempPath)) {
+            $savedTempPath = [string]$loadedSettings.TempPath
+        }
+        $savedDefaultDownloadPath = Join-Path -Path $savedTempPath -ChildPath 'TSxCatalogDownloads'
+        if (-not ($PSBoundParameters.ContainsKey('TempPath') -and $savedDownloadPath -eq $savedDefaultDownloadPath)) {
+            $textPath.Text = $savedDownloadPath
+        }
     }
 
     if ($null -ne $loadedSettings.Force) { $checkForce.Checked = [bool]$loadedSettings.Force }
@@ -937,6 +1016,8 @@ if ($loadedSettings) {
     }
 }
 
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Temporary directory selected: {0}' -f $script:TempPath)
+
 $form.Add_FormClosing({
     $script:ActiveDownloadJob = Stop-TSxActiveDownloadJob -JobCandidate $script:ActiveDownloadJob
 
@@ -944,6 +1025,7 @@ $form.Add_FormClosing({
             OperatingSystem   = $textOS.Text.Trim()
             Architecture      = [string]$comboArchitecture.SelectedItem
             DownloadPath      = $textPath.Text.Trim()
+            TempPath          = $textTempPath.Text.Trim()
             Force             = $checkForce.Checked
             IncludeCumulative = $checkIncludeCumulative.Checked
             IncludeDotNet     = $checkIncludeDotNet.Checked

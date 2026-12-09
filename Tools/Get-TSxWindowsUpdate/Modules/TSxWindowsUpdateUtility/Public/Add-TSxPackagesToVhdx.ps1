@@ -8,9 +8,14 @@ function Add-TSxPackagesToVhdx {
         [object[]]$Packages,
 
         [Parameter()]
-        [string]$ScratchPath
+        [string]$ScratchPath,
+
+        [Parameter()]
+        [string]$TempPath
     )
 
+    $resolvedTempPath = Resolve-TSxTempPath -Path $TempPath
+    $effectiveScratchPath = if ([string]::IsNullOrWhiteSpace($ScratchPath)) { $resolvedTempPath } else { $ScratchPath }
     $mountedDisk = $null
     $offlineInfo = $null
 
@@ -25,7 +30,7 @@ function Add-TSxPackagesToVhdx {
         foreach ($package in $Packages) {
             Write-TSxLog -Message "Injecting package into VHDX: $($package.FullName)"
             $packageParams = @{ Path = $offlineInfo.Path; PackagePath = $package.FullName; ErrorAction = 'Stop' }
-            if ($ScratchPath) { $packageParams['ScratchDirectory'] = $ScratchPath }
+            $packageParams['ScratchDirectory'] = $effectiveScratchPath
             Add-WindowsPackage @packageParams | Out-Null
         }
     }

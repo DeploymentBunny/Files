@@ -1,6 +1,6 @@
 @{
     RootModule = 'TSxWindowsUpdateUtility.psm1'
-    ModuleVersion = '1.0.2'
+    ModuleVersion = '1.0.6'
     GUID = '8ad1ac70-2994-4d62-9421-5f7ef98d25d9'
     Author = 'Mikael Nystrom'
     CompanyName = 'Deployment Bunny'
@@ -10,5 +10,5 @@
     CmdletsToExport = @()
     VariablesToExport = @()
     AliasesToExport = @()
-    Description = 'Shared utility functions for TSx Windows Update tooling, including logging, catalog parsing, download orchestration, and execution-context detection.'
+    Description = 'Utilities for TSx Windows Update tooling, including catalog parsing, downloads, and execution context.'
 }

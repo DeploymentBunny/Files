@@ -33,6 +33,8 @@ Suppresses host progress output.
 .LINK
 	https://www.deploymentbunny.com
 #>
+#requires -Version 5.1
+#requires -RunAsAdministrator
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium')]
 param(
 	[string]$CatalogPath,
@@ -46,33 +48,9 @@ $ErrorActionPreference = 'Stop'
 $Script:LogRootPath = Join-Path $env:TEMP 'Get-TSxWIMfileFromInternet'
 $Script:LogFilePath = Join-Path $Script:LogRootPath 'TSxESDCatalogs.log'
 
-function Write-TSxLog {
-	[CmdletBinding()]
-	param(
-		[Parameter(Mandatory = $true)]
-		[string]$Message,
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 
-		[ValidateSet('INFO', 'WARN', 'ERROR')]
-		[string]$Level = 'INFO',
-
-		[switch]$WriteVerbose
-	)
-
-	$timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
-	$entry = "$timestamp [$Level] $Message"
-	if (-not $WhatIfPreference) {
-		Add-Content -Path $Script:LogFilePath -Value $entry
-	}
-
-	if ($WriteVerbose) {
-		Write-Verbose $entry
-	}
-}
-
-if (-not $WhatIfPreference -and -not (Test-Path -Path $Script:LogRootPath)) {
-	New-Item -Path $Script:LogRootPath -ItemType Directory -Force | Out-Null
-}
-Write-TSxLog -Message "Script start. CatalogPath=$CatalogPath; Force=$($Force.IsPresent); VerboseEnabled=$($VerbosePreference -ne 'SilentlyContinue')" -WriteVerbose
+Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Script start. CatalogPath=$CatalogPath; Force=$($Force.IsPresent); VerboseEnabled=$($VerbosePreference -ne 'SilentlyContinue')" -WriteVerbose
 
 function Write-TSxProgress {
 	[CmdletBinding()]
@@ -160,7 +138,7 @@ function Get-MicrosoftCatalogUrl {
 
 	foreach ($targetVersion in $targetVersions) {
 		$body = @{ Products = "PN=Windows.Products.Cab.amd64&V=$targetVersion"; DeviceAttributes = $deviceAttributes } | ConvertTo-Json -Compress
-		Write-TSxLog -Message "Trying $Release catalog lookup for target version: $targetVersion" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Trying $Release catalog lookup for target version: $targetVersion" -WriteVerbose
 
 		try {
 			$response = Invoke-RestMethod -Uri $uri -Method Post -Body $body -Headers @{ 'Content-Type' = 'application/json'; Accept = '*/*'; 'User-Agent' = $ua } -TimeoutSec 60
@@ -176,7 +154,7 @@ function Get-MicrosoftCatalogUrl {
 				return $response.Updates[0].FileLocations[0].Url
 			}
 		} catch {
-			Write-TSxLog -Level 'WARN' -Message "$Release lookup attempt failed for ${targetVersion}: $($_.Exception.Message)" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "$Release lookup attempt failed for ${targetVersion}: $($_.Exception.Message)" -WriteVerbose
 			continue
 		}
 	}
@@ -192,12 +170,12 @@ function Update-MicrosoftCatalogFiles {
 	)
 
 	$targetPath = if ($CatalogPath) { $CatalogPath } else { $Script:DefaultCatalogPath }
-	Write-TSxLog -Message "Using catalog target path: $targetPath" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Using catalog target path: $targetPath" -WriteVerbose
 	if (-not (Test-Path -Path $targetPath)) {
 		if ($PSCmdlet.ShouldProcess($targetPath, 'Create catalog directory')) {
 			New-Item -ItemType Directory -Path $targetPath -Force | Out-Null
 		} else {
-			Write-TSxLog -Message "Skipping directory creation due to WhatIf: $targetPath" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Skipping directory creation due to WhatIf: $targetPath" -WriteVerbose
 		}
 	}
 
@@ -220,17 +198,17 @@ function Update-MicrosoftCatalogFiles {
 		$sourcePercentComplete = if ($totalSources -gt 0) { [int](($sourceIndex / $totalSources) * 100) } else { 0 }
 		Write-TSxProgress -Id 1400 -Activity 'Refreshing ESD catalogs' -Status ("Processing {0} ({1}/{2})" -f $source.Name, $sourceIndex, $totalSources) -PercentComplete $sourcePercentComplete
 		if ((Test-Path -Path $destinationPath) -and -not $Force) {
-			Write-TSxLog -Message "Skipping existing catalog file (use -Force to refresh): $destinationPath" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Skipping existing catalog file (use -Force to refresh): $destinationPath" -WriteVerbose
 			continue
 		}
 
 		if (-not $PSCmdlet.ShouldProcess($destinationPath, 'Refresh catalog XML from Microsoft source')) {
-			Write-TSxLog -Message "Skipping catalog update due to WhatIf: $destinationPath" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Skipping catalog update due to WhatIf: $destinationPath" -WriteVerbose
 			continue
 		}
 
 		$sourceUrl = if ($source.ContainsKey('UrlScript')) { & $source.UrlScript } else { [string]$source.Url }
-		Write-TSxLog -Message "Updating catalog source $($source.Name) from $sourceUrl" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Updating catalog source $($source.Name) from $sourceUrl" -WriteVerbose
 		$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString('N'))
 		New-Item -ItemType Directory -Path $tempRoot -Force | Out-Null
 
@@ -247,7 +225,7 @@ function Update-MicrosoftCatalogFiles {
 			}
 
 			Copy-Item -Path $xmlFile.FullName -Destination $destinationPath -Force
-			Write-TSxLog -Message "Updated catalog file: $($source.Name)" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Updated catalog file: $($source.Name)" -WriteVerbose
 			$results.Add([PSCustomObject]@{ Name = $source.Name; Source = $sourceUrl; Path = $destinationPath })
 		} finally {
 			Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -262,8 +240,9 @@ function Test-ExecutionPrerequisites {
 	[CmdletBinding()]
 	param()
 
-	if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
-		throw 'This script requires Windows PowerShell 5.1.'
+	if ($PSVersionTable.PSVersion.Major -notin @(5, 7) -or
+		($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -ne 1)) {
+		throw 'This script requires Windows PowerShell 5.1 or PowerShell 7.'
 	}
 }
 
@@ -271,13 +250,13 @@ try {
 	Test-ExecutionPrerequisites
 	$effectiveCatalogPath = if ([string]::IsNullOrWhiteSpace($CatalogPath)) { $Script:DefaultCatalogPath } else { $CatalogPath }
 	Write-Verbose "[Update-TSxESDCatalogs] Catalog storage path: $effectiveCatalogPath"
-	Write-TSxLog -Message "Catalog storage path resolved to: $effectiveCatalogPath" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Catalog storage path resolved to: $effectiveCatalogPath" -WriteVerbose
 	$result = @(Update-MicrosoftCatalogFiles -CatalogPath $CatalogPath -Force:$Force)
-	Write-TSxLog -Message "Catalog update completed. Updated $(@($result).Count) file(s)." -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Catalog update completed. Updated $(@($result).Count) file(s)." -WriteVerbose
 	$result | Format-Table -AutoSize
 } catch {
-	Write-TSxLog -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
 	throw
 } finally {
-	Write-TSxLog -Message 'Script end.' -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Script end.' -WriteVerbose
 }

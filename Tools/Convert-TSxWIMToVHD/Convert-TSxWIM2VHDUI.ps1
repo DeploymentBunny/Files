@@ -53,25 +53,13 @@ $Script:ToolName = "Convert-TSxWIM2VHDUI"
 $Script:TargetScriptPath = Join-Path $PSScriptRoot "Convert-TSxWIM2VHD.ps1"
 $Script:IndexInfoScriptPath = Join-Path $PSScriptRoot "Get-TSxWimIndexInfo.ps1"
 $Script:LogFolder = Join-Path $env:TEMP 'Convert-TSxWIMToVHD'
-if (-not (Test-Path -LiteralPath $Script:LogFolder)) {
-    New-Item -ItemType Directory -Path $Script:LogFolder -Force | Out-Null
-}
 $Script:LogFile = Join-Path $Script:LogFolder "$Script:ToolName.log"
-$Script:RunUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 $Script:SettingsDirectory = Join-Path $env:LOCALAPPDATA "DeploymentBunny"
 $Script:SettingsFile = Join-Path $Script:SettingsDirectory "Convert-TSxWIM2VHDUI.settings.json"
 $Script:LogoPath = $null
 $Script:WimImages = @()
 
-function Write-TSxLog {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Message
-    )
-
-    $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    Add-Content -Path $Script:LogFile -Value ("[{0}] [User: {1}] {2}" -f $timestamp, $Script:RunUser, $Message)
-}
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 
 function Show-TSxDialog {
     param(
@@ -98,10 +86,10 @@ $localLogoCandidates = @(
 $resolvedLogo = $localLogoCandidates | Where-Object { Test-Path -Path $_ -PathType Leaf } | Select-Object -First 1
 if ($null -ne $resolvedLogo) {
     $Script:LogoPath = $resolvedLogo
-    Write-TSxLog -Message ("Using local logo file: {0}" -f $Script:LogoPath)
+    Write-TSxLog -LogFilePath $Script:LogFile -Message ("Using local logo file: {0}" -f $Script:LogoPath)
 }
 else {
-    Write-TSxLog -Message "No local logo file found in this folder. Expected one of: deploymentbunnylogo.png, deploymentbunnylogo.jpg, deploymentbunnylogo.jpeg"
+    Write-TSxLog -LogFilePath $Script:LogFile -Message "No local logo file found in this folder. Expected one of: deploymentbunnylogo.png, deploymentbunnylogo.jpg, deploymentbunnylogo.jpeg"
 }
 
 function Save-UISettings {
@@ -128,10 +116,10 @@ function Save-UISettings {
         }
 
         $settings | ConvertTo-Json -Depth 5 | Out-File -LiteralPath $Script:SettingsFile -Encoding UTF8
-        Write-TSxLog -Message ("Settings saved: {0}" -f $Script:SettingsFile)
+        Write-TSxLog -LogFilePath $Script:LogFile -Message ("Settings saved: {0}" -f $Script:SettingsFile)
     }
     catch {
-        Write-TSxLog -Message ("Failed to save settings. Error: {0}" -f $_.Exception.Message)
+        Write-TSxLog -LogFilePath $Script:LogFile -Level WARN -Message ("Failed to save settings. Error: {0}" -f $_.Exception.Message)
     }
 }
 
@@ -142,11 +130,11 @@ function Import-UISettings {
 
     try {
         $settings = Get-Content -LiteralPath $Script:SettingsFile -Raw | ConvertFrom-Json
-        Write-TSxLog -Message ("Settings loaded: {0}" -f $Script:SettingsFile)
+        Write-TSxLog -LogFilePath $Script:LogFile -Message ("Settings loaded: {0}" -f $Script:SettingsFile)
         return $settings
     }
     catch {
-        Write-TSxLog -Message ("Failed to load settings. Error: {0}" -f $_.Exception.Message)
+        Write-TSxLog -LogFilePath $Script:LogFile -Level WARN -Message ("Failed to load settings. Error: {0}" -f $_.Exception.Message)
         return $null
     }
 }
@@ -183,7 +171,7 @@ function Initialize-WimImages {
     $LabelImageInfoValue.Text = "No image selected"
 
     if (-not (Test-Path -LiteralPath $Script:IndexInfoScriptPath -PathType Leaf)) {
-        Write-TSxLog -Message ("Index info script not found: {0}" -f $Script:IndexInfoScriptPath)
+        Write-TSxLog -LogFilePath $Script:LogFile -Level ERROR -Message ("Index info script not found: {0}" -f $Script:IndexInfoScriptPath)
         Show-TSxDialog -Message ("Could not find Get-TSxWimIndexInfo.ps1 at: {0}" -f $Script:IndexInfoScriptPath) -Title $Script:ToolName -Icon Error -Owner $Form
         return
     }
@@ -198,7 +186,7 @@ function Initialize-WimImages {
 
         if ($imageRows.Count -eq 0) {
             Show-TSxDialog -Message "No images were returned from the selected WIM file." -Title $Script:ToolName -Icon Warning -Owner $Form
-            Write-TSxLog -Message ("No images returned for: {0}" -f $SourceFile)
+            Write-TSxLog -LogFilePath $Script:LogFile -Message ("No images returned for: {0}" -f $SourceFile)
             return
         }
 
@@ -228,10 +216,10 @@ function Initialize-WimImages {
         }
 
         Update-SelectedImageInfo
-        Write-TSxLog -Message ("Loaded {0} image entries from: {1}" -f $Script:WimImages.Count, $SourceFile)
+        Write-TSxLog -LogFilePath $Script:LogFile -Message ("Loaded {0} image entries from: {1}" -f $Script:WimImages.Count, $SourceFile)
     }
     catch {
-        Write-TSxLog -Message ("Failed to populate image list. Error: {0}" -f $_.Exception.Message)
+        Write-TSxLog -LogFilePath $Script:LogFile -Level ERROR -Message ("Failed to populate image list. Error: {0}" -f $_.Exception.Message)
         Show-TSxDialog -Message ("Failed to read image information from WIM file. {0}" -f $_.Exception.Message) -Title $Script:ToolName -Icon Error -Owner $Form
     }
 }
@@ -310,7 +298,7 @@ function Invoke-ConvertWimToVhd {
     Add-OutputLine -Text ("[{0}] Starting conversion..." -f (Get-Date -Format "HH:mm:ss"))
 
     $runSummary = "Sourcefile={0}; DestinationFile={1}; Disklayout={2}; Index={3}; SizeInMB={4}; VHDType={5}; RemoveOldVHD={6}; ShowVerbose={7}" -f $sourceFile, $destinationFile, $disklayout, $index, $sizeInMB, $vhdType, $removeOldVHD, $showVerbose
-    Write-TSxLog -Message ("Starting run. {0}" -f $runSummary)
+    Write-TSxLog -LogFilePath $Script:LogFile -Message ("Starting run. {0}" -f $runSummary)
 
     try {
         $params = @{
@@ -391,16 +379,16 @@ function Invoke-ConvertWimToVhd {
 
         if (-not [string]::IsNullOrWhiteSpace($returnedVhd)) {
             Add-OutputLine -Text ("Output VHD: {0}" -f $returnedVhd)
-            Write-TSxLog -Message ("Run completed successfully. Output VHD: {0}" -f $returnedVhd)
+            Write-TSxLog -LogFilePath $Script:LogFile -Message ("Run completed successfully. Output VHD: {0}" -f $returnedVhd)
         }
         else {
-            Write-TSxLog -Message "Run completed successfully. No output VHD path returned."
+            Write-TSxLog -LogFilePath $Script:LogFile -Message "Run completed successfully. No output VHD path returned."
         }
     }
     catch {
         $LabelStatus.Text = "Run failed"
         Add-OutputLine -Text ("ERROR: {0}" -f $_.Exception.Message)
-        Write-TSxLog -Message ("Run failed with exception: {0}" -f $_.Exception.Message)
+        Write-TSxLog -LogFilePath $Script:LogFile -Level ERROR -Message ("Run failed with exception: {0}" -f $_.Exception.Message)
         Show-TSxDialog -Message ("Failed to run Convert-TSxWIM2VHD.ps1. {0}`r`n`r`nLog: {1}" -f $_.Exception.Message, $Script:LogFile) -Title $Script:ToolName -Icon Error -Owner $Owner
     }
     finally {
@@ -802,11 +790,11 @@ $ButtonReset.Add_Click({
     try {
         if (Test-Path -LiteralPath $Script:SettingsFile -PathType Leaf) {
             Remove-Item -LiteralPath $Script:SettingsFile -Force
-            Write-TSxLog -Message ("Deleted saved settings file: {0}" -f $Script:SettingsFile)
+            Write-TSxLog -LogFilePath $Script:LogFile -Message ("Deleted saved settings file: {0}" -f $Script:SettingsFile)
         }
     }
     catch {
-        Write-TSxLog -Message ("Failed to delete settings file. Error: {0}" -f $_.Exception.Message)
+        Write-TSxLog -LogFilePath $Script:LogFile -Level WARN -Message ("Failed to delete settings file. Error: {0}" -f $_.Exception.Message)
     }
 })
 
@@ -818,5 +806,5 @@ $ButtonExit.Add_Click({
     $Form.Close()
 })
 
-Write-TSxLog -Message "Convert-TSxWIM2VHDUI started"
+Write-TSxLog -LogFilePath $Script:LogFile -Message "Convert-TSxWIM2VHDUI started"
 [void]$Form.ShowDialog()

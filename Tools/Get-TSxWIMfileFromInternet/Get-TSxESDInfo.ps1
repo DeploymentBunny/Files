@@ -36,6 +36,8 @@ $download | .\Get-TSxESDInfo.ps1
 .LINK
 	https://www.deploymentbunny.com
 #>
+#requires -Version 5.1
+#requires -RunAsAdministrator
 [CmdletBinding()]
 param(
 	[Parameter(ValueFromPipeline = $true)]
@@ -52,31 +54,9 @@ $Script:LogRootPath = Join-Path $env:TEMP 'Get-TSxWIMfileFromInternet'
 $Script:LogFilePath = Join-Path $Script:LogRootPath ("{0}.log" -f [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath))
 $Script:DismLogPath = Join-Path $Script:LogRootPath 'dism.log'
 
-function Write-TSxLog {
-	[CmdletBinding()]
-	param(
-		[Parameter(Mandatory = $true)]
-		[string]$Message,
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 
-		[ValidateSet('INFO', 'WARN', 'ERROR')]
-		[string]$Level = 'INFO',
-
-		[switch]$WriteVerbose
-	)
-
-	$timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
-	$entry = "$timestamp [$Level] $Message"
-	Add-Content -Path $Script:LogFilePath -Value $entry
-
-	if ($WriteVerbose) {
-		Write-Verbose $entry
-	}
-}
-
-if (-not (Test-Path -Path $Script:LogRootPath)) {
-	New-Item -Path $Script:LogRootPath -ItemType Directory -Force | Out-Null
-}
-Write-TSxLog -Message 'Script start.' -WriteVerbose
+Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Script start.' -WriteVerbose
 
 function Write-TSxProgress {
 	[CmdletBinding()]
@@ -130,7 +110,7 @@ function Write-InfoStatus {
 	)
 
 	Write-Verbose "[Get-TSxESDInfo] $Message"
-	Write-TSxLog -Message $Message
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message $Message
 }
 
 function Test-IsAdministrator {
@@ -157,7 +137,7 @@ function Resolve-EsdSourcePath {
 		throw 'No ESD path was provided. Pass -EsdPath or pipe an object with an EsdPath property.'
 	}
 
-	foreach ($propertyName in @('EsdPath', 'FilePath', 'FullName')) {
+	foreach ($propertyName in @('Path', 'EsdPath', 'FilePath', 'FullName')) {
 		$property = $InputObject.PSObject.Properties[$propertyName]
 		if ($property -and -not [string]::IsNullOrWhiteSpace([string]$property.Value)) {
 			return [string]$property.Value
@@ -207,7 +187,7 @@ function Get-EsdImageInfo {
 		$quotedDismLogPath = '"{0}"' -f $Script:DismLogPath
 		$allArguments = @($Arguments + "/LogPath:$quotedDismLogPath")
 		$argumentText = $allArguments -join ' '
-		Write-TSxLog -Message "Executing DISM command: dism.exe $argumentText" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Executing DISM command: dism.exe $argumentText" -WriteVerbose
 
 		$startInfo = New-Object System.Diagnostics.ProcessStartInfo
 		$startInfo.FileName = 'dism.exe'
@@ -242,9 +222,9 @@ function Get-EsdImageInfo {
 
 		$stdout = $process.StandardOutput.ReadToEnd()
 		$stderr = $process.StandardError.ReadToEnd()
-		Write-TSxLog -Message "DISM command completed with exit code $($process.ExitCode)." -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "DISM command completed with exit code $($process.ExitCode)." -WriteVerbose
 		if (-not [string]::IsNullOrWhiteSpace($stderr)) {
-			Write-TSxLog -Level 'WARN' -Message "DISM stderr: $($stderr.Trim())" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "DISM stderr: $($stderr.Trim())" -WriteVerbose
 		}
 
 		[PSCustomObject]@{
@@ -311,10 +291,10 @@ function Get-EsdImageInfo {
 		}
 
 		$images = @(ConvertFrom-DismWimInfoOutput -OutputText $dismResult.StdOut)
-		Write-TSxLog -Message "DISM /Get-WimInfo parsed for path: $EsdPath. ImageCount=$(@($images).Count)" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "DISM /Get-WimInfo parsed for path: $EsdPath. ImageCount=$(@($images).Count)" -WriteVerbose
 		return $images
 	} catch {
-		Write-TSxLog -Level 'ERROR' -Message "DISM image info command failed for path: $EsdPath. $($_.Exception.Message)" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "DISM image info command failed for path: $EsdPath. $($_.Exception.Message)" -WriteVerbose
 		throw "DISM failed while reading ESD metadata from $EsdPath. $($_.Exception.Message)"
 	}
 }
@@ -323,14 +303,9 @@ function Test-ExecutionPrerequisites {
 	[CmdletBinding()]
 	param()
 
-	if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
-		throw 'This script requires Windows PowerShell 5.1.'
-	}
-
-	$currentIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
-	$principal = New-Object Security.Principal.WindowsPrincipal($currentIdentity)
-	if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-		throw 'This script must be run from an elevated Windows PowerShell 5.1 session (Run as Administrator).'
+	if ($PSVersionTable.PSVersion.Major -notin @(5, 7) -or
+		($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -ne 1)) {
+		throw 'This script requires Windows PowerShell 5.1 or PowerShell 7.'
 	}
 }
 
@@ -359,7 +334,7 @@ try {
 		Write-InfoStatus "Preparing ESD info read. Source: $resolvedEsdPath"
 
 		if (-not (Test-IsAdministrator)) {
-			Write-TSxLog -Level 'ERROR' -Message 'Administrator privileges are required to read ESD metadata.'
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message 'Administrator privileges are required to read ESD metadata.'
 			throw 'Administrator privileges are required to read ESD metadata. Start PowerShell as Administrator and run the command again.'
 		}
 
@@ -373,18 +348,19 @@ try {
 		Write-InfoStatus "Found $(@($images).Count) image index(es) in ESD."
 
 		foreach ($image in $images | Sort-Object ImageIndex) {
-			[PSCustomObject]@{
-				EsdPath      = $resolvedEsdPath
-				ImageIndex   = [int](Get-OptionalPropertyValue -InputObject $image -PropertyName 'ImageIndex')
-				ImageName    = [string](Get-OptionalPropertyValue -InputObject $image -PropertyName 'ImageName')
+			[pscustomobject]@{
+				Path             = $resolvedEsdPath
+				EsdPath          = $resolvedEsdPath
+				ImageIndex       = [int](Get-OptionalPropertyValue -InputObject $image -PropertyName 'ImageIndex')
+				ImageName        = [string](Get-OptionalPropertyValue -InputObject $image -PropertyName 'ImageName')
 				ImageDescription = [string](Get-OptionalPropertyValue -InputObject $image -PropertyName 'ImageDescription')
 			}
 		}
 	}
 	Complete-TSxProgress -Id 1201 -Activity 'Inspecting ESD files'
 } catch {
-	Write-TSxLog -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
 	throw
 } finally {
-	Write-TSxLog -Message 'Script end.' -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Script end.' -WriteVerbose
 }

@@ -42,6 +42,8 @@ Suppresses host progress output.
 .LINK
 	https://www.deploymentbunny.com
 #>
+#requires -Version 5.1
+#requires -RunAsAdministrator
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
 	[Parameter(ValueFromPipeline = $true)]
@@ -60,31 +62,9 @@ $ErrorActionPreference = 'Stop'
 $Script:LogRootPath = Join-Path $env:TEMP 'Get-TSxWIMfileFromInternet'
 $Script:LogFilePath = Join-Path $Script:LogRootPath ("{0}.log" -f [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath))
 
-function Write-TSxLog {
-	[CmdletBinding()]
-	param(
-		[Parameter(Mandatory = $true)]
-		[string]$Message,
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 
-		[ValidateSet('INFO', 'WARN', 'ERROR')]
-		[string]$Level = 'INFO',
-
-		[switch]$WriteVerbose
-	)
-
-	$timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
-	$entry = "$timestamp [$Level] $Message"
-	Add-Content -Path $Script:LogFilePath -Value $entry
-
-	if ($WriteVerbose) {
-		Write-Verbose $entry
-	}
-}
-
-if (-not (Test-Path -Path $Script:LogRootPath)) {
-	New-Item -Path $Script:LogRootPath -ItemType Directory -Force | Out-Null
-}
-Write-TSxLog -Message "Script start. OutputPath=$OutputPath" -WriteVerbose
+Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Script start. OutputPath=$OutputPath" -WriteVerbose
 
 function Write-TSxProgress {
 	[CmdletBinding()]
@@ -235,18 +215,18 @@ function Test-SufficientDiskSpace {
 			$driveInfo = New-Object System.IO.DriveInfo($root)
 			$freeBytes = $driveInfo.AvailableFreeSpace
 		} catch {
-			Write-TSxLog -Level 'WARN' -Message "Unable to determine free space on $root. Skipping space check." -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "Unable to determine free space on $root. Skipping space check." -WriteVerbose
 			return
 		}
 	}
 
 	$requiredGB = [math]::Round($RequiredBytes / 1GB, 1)
 	$freeGB = [math]::Round($freeBytes / 1GB, 1)
-	Write-TSxLog -Message "Disk space check. Drive=$root Required=${requiredGB}GB Free=${freeGB}GB" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Disk space check. Drive=$root Required=${requiredGB}GB Free=${freeGB}GB" -WriteVerbose
 
 	if ($freeBytes -lt $RequiredBytes) {
 		$spaceMessage = "Insufficient disk space. Drive: $root Required: ${requiredGB} GB Available: ${freeGB} GB"
-		Write-TSxLog -Level 'ERROR' -Message $spaceMessage -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message $spaceMessage -WriteVerbose
 		throw $spaceMessage
 	}
 }
@@ -424,7 +404,7 @@ function Save-EsdFile {
 					return
 				} catch {
 					$errorMessage = [string]$_.Exception.Message
-					Write-TSxLog -Level 'WARN' -Message "Start-BitsTransfer attempt $attempt failed. $errorMessage" -WriteVerbose
+					Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "Start-BitsTransfer attempt $attempt failed. $errorMessage" -WriteVerbose
 					if (-not $NoProgress) {
 						Write-TSxProgress -Id 1301 -Activity 'Downloading ESD file' -Status ("BITS attempt {0}/{1} failed" -f $attempt, $maxBitsAttempts)
 					}
@@ -433,12 +413,12 @@ function Save-EsdFile {
 					}
 
 					if (Test-IsInsufficientDiskSpaceError -Message $errorMessage) {
-						Write-TSxLog -Level 'ERROR' -Message "BITS failed due to insufficient disk space at destination. Retries and fallback skipped. DestinationPath=$DestinationPath" -WriteVerbose
+						Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "BITS failed due to insufficient disk space at destination. Retries and fallback skipped. DestinationPath=$DestinationPath" -WriteVerbose
 						throw "Insufficient disk space for download destination: $DestinationPath"
 					}
 
 					if ($attempt -eq $maxBitsAttempts) {
-						Write-TSxLog -Level 'WARN' -Message 'Start-BitsTransfer retries exhausted, falling back to Invoke-WebRequest.' -WriteVerbose
+						Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message 'Start-BitsTransfer retries exhausted, falling back to Invoke-WebRequest.' -WriteVerbose
 					}
 				} finally {
 					if ($bitsJob) {
@@ -468,7 +448,8 @@ function Save-EsdFile {
 		if ($PSCmdlet.ShouldProcess($destinationDirectory, 'Create destination directory')) {
 			New-Item -Path $destinationDirectory -ItemType Directory -Force | Out-Null
 		} else {
-			Write-TSxLog -Message "Skipping destination directory creation due to WhatIf: $destinationDirectory" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Destination directory creation was not approved: $destinationDirectory" -WriteVerbose
+			return
 		}
 	}
 
@@ -478,7 +459,7 @@ function Save-EsdFile {
 		$requiredBytes = $remoteFileSizeForSpaceCheck + $safetyBufferBytes
 		Test-SufficientDiskSpace -TargetPath $DestinationPath -RequiredBytes $requiredBytes
 	} else {
-		Write-TSxLog -Level 'WARN' -Message 'Remote file size could not be determined; skipping pre-flight disk space check.' -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message 'Remote file size could not be determined; skipping pre-flight disk space check.' -WriteVerbose
 	}
 
 	if (Test-Path -Path $DestinationPath -PathType Container) {
@@ -503,35 +484,30 @@ function Save-EsdFile {
 
 	if ((Test-Path -Path $DestinationPath) -and $Force) {
 		Write-Verbose "Force specified, removing existing file before download: $DestinationPath"
-		Write-TSxLog -Level 'WARN' -Message "Force enabled, removing existing file: $DestinationPath"
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "Force enabled, removing existing file: $DestinationPath"
 		if ($PSCmdlet.ShouldProcess($DestinationPath, 'Remove existing file before download')) {
 			Remove-Item -Path $DestinationPath -Force
 		} else {
-			Write-TSxLog -Message "Skipping file removal due to WhatIf: $DestinationPath" -WriteVerbose
+			Write-TSxLog -LogFilePath $Script:LogFilePath -Message "File removal was not approved: $DestinationPath" -WriteVerbose
+			return
 		}
 	}
 
 	if ($PSCmdlet.ShouldProcess($DestinationPath, "Download from $Url")) {
-		Write-TSxLog -Message "Downloading $Url to $DestinationPath"
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Downloading $Url to $DestinationPath"
 		Invoke-EsdDownload -Url $Url -DestinationPath $DestinationPath
-		Write-TSxLog -Message "Download complete: $DestinationPath"
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Download complete: $DestinationPath"
+		return $DestinationPath
 	}
-
-	return $DestinationPath
 }
 
 function Test-ExecutionPrerequisites {
 	[CmdletBinding()]
 	param()
 
-	if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
-		throw 'This script requires Windows PowerShell 5.1.'
-	}
-
-	$currentIdentity = [Security.Principal.WindowsIdentity]::GetCurrent()
-	$principal = New-Object Security.Principal.WindowsPrincipal($currentIdentity)
-	if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-		throw 'This script must be run from an elevated Windows PowerShell 5.1 session (Run as Administrator).'
+	if ($PSVersionTable.PSVersion.Major -notin @(5, 7) -or
+		($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -ne 1)) {
+		throw 'This script requires Windows PowerShell 5.1 or PowerShell 7.'
 	}
 }
 
@@ -557,24 +533,27 @@ try {
 		$source = Resolve-DownloadSource -CatalogItem $item -Url $Url -FileName $FileName
 		$itemPercentComplete = if ($totalItems -gt 0) { [int](($itemIndex / $totalItems) * 100) } else { 0 }
 		Write-TSxProgress -Id 1300 -Activity 'Preparing ESD downloads' -Status ("Resolving download {0}/{1}: {2}" -f $itemIndex, $totalItems, [System.IO.Path]::GetFileName($source.FileName)) -PercentComplete $itemPercentComplete
-		Write-TSxLog -Message "Resolved source URL=$($source.Url); FileName=$($source.FileName)"
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Resolved source URL=$($source.Url); FileName=$($source.FileName)"
 
 		$esdPath = Resolve-DestinationPath -ResolvedFileName $source.FileName -OutputPath $OutputPath -SourceUrl $source.Url
-		Write-TSxLog -Message "Resolved destination path: $esdPath" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Resolved destination path: $esdPath" -WriteVerbose
 		$downloadedPath = Save-EsdFile -Url $source.Url -DestinationPath $esdPath -Force:$Force -WhatIf:$WhatIfPreference
 
-		[PSCustomObject]@{
-			SourceUrl     = $source.Url
-			FileName      = $source.FileName
-			EsdPath       = $downloadedPath
-			DownloadedPath = $downloadedPath
-			OutputPath    = Split-Path -Path $downloadedPath -Parent
+		if ($downloadedPath) {
+			[pscustomobject]@{
+				Path           = $downloadedPath
+				SourceUrl      = $source.Url
+				FileName       = $source.FileName
+				EsdPath        = $downloadedPath
+				DownloadedPath = $downloadedPath
+				OutputPath     = Split-Path -Path $downloadedPath -Parent
+			}
 		}
 	}
 	Complete-TSxProgress -Id 1300 -Activity 'Preparing ESD downloads'
 } catch {
-	Write-TSxLog -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
 	throw
 } finally {
-	Write-TSxLog -Message 'Script end.' -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Script end.' -WriteVerbose
 }

@@ -48,6 +48,8 @@ Optional operating system name filter, for example Windows 10 or Windows 11.
 .LINK
 	https://www.deploymentbunny.com
 #>
+#requires -Version 5.1
+#requires -RunAsAdministrator
 [CmdletBinding()]
 param(
 	[switch]$AsJson,
@@ -69,31 +71,9 @@ $ErrorActionPreference = 'Stop'
 $Script:LogRootPath = Join-Path $env:TEMP 'Get-TSxWIMfileFromInternet'
 $Script:LogFilePath = Join-Path $Script:LogRootPath ("{0}.log" -f [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath))
 
-function Write-TSxLog {
-	[CmdletBinding()]
-	param(
-		[Parameter(Mandatory = $true)]
-		[string]$Message,
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
 
-		[ValidateSet('INFO', 'WARN', 'ERROR')]
-		[string]$Level = 'INFO',
-
-		[switch]$WriteVerbose
-	)
-
-	$timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
-	$entry = "$timestamp [$Level] $Message"
-	Add-Content -Path $Script:LogFilePath -Value $entry
-
-	if ($WriteVerbose) {
-		Write-Verbose $entry
-	}
-}
-
-if (-not (Test-Path -Path $Script:LogRootPath)) {
-	New-Item -Path $Script:LogRootPath -ItemType Directory -Force | Out-Null
-}
-Write-TSxLog -Message "Script start. AsJson=$($AsJson.IsPresent); CatalogPath=$CatalogPath; OSName=$OSName" -WriteVerbose
+Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Script start. AsJson=$($AsJson.IsPresent); CatalogPath=$CatalogPath; OSName=$OSName" -WriteVerbose
 
 function Write-TSxProgress {
 	[CmdletBinding()]
@@ -166,7 +146,7 @@ function Get-OSDCloudCatalogXmlSource {
 
 	# 3 — fallback catalog location used by earlier Update script versions
 	if (Test-Path -Path $Script:FallbackCatalogPath) {
-		Write-TSxLog -Level 'WARN' -Message "Bundled Catalogs folder not found, using fallback path: $Script:FallbackCatalogPath" -WriteVerbose
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'WARN' -Message "Bundled Catalogs folder not found, using fallback path: $Script:FallbackCatalogPath" -WriteVerbose
 		return [PSCustomObject]@{ Mode = 'Local'; Path = $Script:FallbackCatalogPath }
 	}
 
@@ -258,7 +238,7 @@ function Get-OSDCloudCatalogNodes {
 	$nodes = New-Object System.Collections.Generic.List[object]
 
 	$xmlFiles = Get-ChildItem -Path $Path -Filter '*.xml' -File -Recurse | Sort-Object FullName
-	Write-TSxLog -Message "Discovered $(Get-CollectionCount -InputObject $xmlFiles) catalog XML file(s) in path: $Path"
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Discovered $(Get-CollectionCount -InputObject $xmlFiles) catalog XML file(s) in path: $Path"
 	$totalXmlFiles = Get-CollectionCount -InputObject $xmlFiles
 	$fileIndex = 0
 	foreach ($file in $xmlFiles) {
@@ -345,6 +325,8 @@ function Get-OSDCloudEsdFiles {
 		if (-not $seenIds.Add($id)) { continue }
 
 		$results.Add([PSCustomObject]@{
+			Format          = 'ESD'
+			SourceUrl       = $filePathValue
 			Id             = $id
 			OperatingSystem = $osInfo.OperatingSystem
 			OSName         = $osInfo.OSName
@@ -364,7 +346,7 @@ function Get-OSDCloudEsdFiles {
 		})
 	}
 
-	Write-TSxLog -Message "Catalog parsing complete. Collected $($results.Count) ESD record(s) before final sort."
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Catalog parsing complete. Collected $($results.Count) ESD record(s) before final sort."
 	Complete-TSxProgress -Id 1101 -Activity 'Processing ESD entries'
 	$results |
 		Sort-Object -Property FileName -Unique |
@@ -375,15 +357,16 @@ function Test-ExecutionPrerequisites {
 	[CmdletBinding()]
 	param()
 
-	if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {
-		throw 'This script requires Windows PowerShell 5.1.'
+	if ($PSVersionTable.PSVersion.Major -notin @(5, 7) -or
+		($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -ne 1)) {
+		throw 'This script requires Windows PowerShell 5.1 or PowerShell 7.'
 	}
 }
 
 try {
 	Test-ExecutionPrerequisites
 	$downloads = Get-OSDCloudEsdFiles -CatalogPath $CatalogPath
-	Write-TSxLog -Message "Loaded $(Get-CollectionCount -InputObject $downloads) ESD record(s) before filtering."
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Loaded $(Get-CollectionCount -InputObject $downloads) ESD record(s) before filtering."
 
 	if ($Architecture -or $Language -or $Version -or $OSName -or $OSLicense) {
 		$downloads = $downloads | Where-Object {
@@ -394,11 +377,11 @@ try {
 			$licenseMatch = Test-FilterMatch -Value $_.OSActivation -Filter $OSLicense
 			$architectureMatch -and $languageMatch -and $versionMatch -and $osNameMatch -and $licenseMatch
 		}
-		Write-TSxLog -Message "Applied filters. Remaining $(Get-CollectionCount -InputObject $downloads) ESD record(s)."
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message "Applied filters. Remaining $(Get-CollectionCount -InputObject $downloads) ESD record(s)."
 	}
 
 	if ($AsJson) {
-		Write-TSxLog -Message 'Rendering output as JSON.'
+		Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Rendering output as JSON.'
 		if (-not $downloads) {
 			'[]'
 		}
@@ -410,9 +393,9 @@ try {
 		$downloads
 	}
 } catch {
-	Write-TSxLog -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Level 'ERROR' -Message "Unhandled error: $($_.Exception.Message)" -WriteVerbose
 	throw
 } finally {
-	Write-TSxLog -Message 'Script end.' -WriteVerbose
+	Write-TSxLog -LogFilePath $Script:LogFilePath -Message 'Script end.' -WriteVerbose
 }
 

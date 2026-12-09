@@ -24,17 +24,20 @@
 .PARAMETER UseLegacyTranser
     Forces the legacy HTTP transfer path instead of BITS.
 
+.PARAMETER TempPath
+    Directory for temporary working files. Defaults to the system temp directory.
+
 .EXAMPLE
     Get-TSxWindowsUpdateList.ps1 -OperatingSystem 'Windows 11 24H2' -LatestOnly |
         .\Save-TSxWindowsUpdate.ps1 -Path 'C:\Temp\Updates' -Verbose -WhatIf
 
 .NOTES
     FileName:    Save-TSxWindowsUpdate.ps1
-    Version:     1.2.23
+    Version:     1.2.24
     Author:      Mikael Nystrom
     Contact:     @mikael_nystrom
     Created:     2026-05-22
-    Updated:     2026-05-27
+    Updated:     2026-11-27
     Twitter:     @mikael_nystrom
 
     Disclaimer:
@@ -47,6 +50,8 @@
 .FUNCTIONALITY
     Resolves catalog download links and downloads selected update files to disk.
 #>
+#requires -Version 5.1
+#requires -RunAsAdministrator
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Medium', PositionalBinding = $false)]
 param(
     [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
@@ -67,35 +72,41 @@ param(
     [switch]$NoProgress,
 
     [Parameter()]
-    [switch]$UseLegacyTranser
+    [switch]$UseLegacyTranser,
+
+    [Parameter()]
+    [string]$TempPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxLogging\TSxLogging.psd1') -ErrorAction Stop
+Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxWindowsUpdateUtility\TSxWindowsUpdateUtility.psd1') -Force -ErrorAction Stop
+Assert-TSxCliEnvironment
+
+$script:TempPath = Resolve-TSxTempPath -Path $TempPath
 $script:LogRootPath = Join-Path -Path $env:TEMP -ChildPath 'Get-TSxWindowsUpdate'
 $script:LogFilePath = Join-Path -Path $script:LogRootPath -ChildPath ('{0}.log' -f [System.IO.Path]::GetFileNameWithoutExtension($PSCommandPath))
 
-Import-Module -Name (Join-Path $PSScriptRoot 'Modules\TSxWindowsUpdateUtility\TSxWindowsUpdateUtility.psd1') -Force -ErrorAction Stop
-
 $scriptName = Split-Path -Path $PSCommandPath -Leaf
 Start-TSxLog -FilePath $script:LogFilePath -Force:$Force
-Write-TSxLog -Message ('{0} started' -f $scriptName)
-Write-TSxLog -Message ('Download path: {0}' -f $Path)
-Write-TSxLog -Message ('Force: {0}' -f $Force.IsPresent)
-Write-TSxLog -Message ('UiProgress: {0}' -f $UiProgress.IsPresent)
-Write-TSxLog -Message ('NoProgress: {0}' -f $NoProgress.IsPresent)
-Write-TSxLog -Message ('UseLegacyTranser: {0}' -f $UseLegacyTranser.IsPresent)
-Write-TSxLog -Message ('Log root path: {0}' -f $script:LogRootPath)
-Write-TSxLog -Message ('Log path: {0}' -f $script:LogFilePath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('{0} started' -f $scriptName)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Download path: {0}' -f $Path)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Force: {0}' -f $Force.IsPresent)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('UiProgress: {0}' -f $UiProgress.IsPresent)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('NoProgress: {0}' -f $NoProgress.IsPresent)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('UseLegacyTranser: {0}' -f $UseLegacyTranser.IsPresent)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Log root path: {0}' -f $script:LogRootPath)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Log path: {0}' -f $script:LogFilePath)
 
 $tsxExecutionContext = Get-TSxExecutionContext
 $isIseHost = $tsxExecutionContext -eq 'ISE'
 $isWrapperHost = $tsxExecutionContext -eq 'Wrapper'
 $effectiveUiProgress = [bool]($UiProgress -or $isWrapperHost -or ($isIseHost -and -not $NoProgress))
-Write-TSxLog -Message ('Host: {0}' -f $host.Name)
-Write-TSxLog -Message ('ExecutionContext: {0}' -f $tsxExecutionContext)
-Write-TSxLog -Message ('EffectiveUiProgress: {0}' -f $effectiveUiProgress)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Host: {0}' -f $host.Name)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('ExecutionContext: {0}' -f $tsxExecutionContext)
+Write-TSxLog -LogFilePath $script:LogFilePath -Message ('EffectiveUiProgress: {0}' -f $effectiveUiProgress)
 
 if ($effectiveUiProgress) {
     # Ensure nested Write-Information calls are emitted so UI wrappers can capture them.
@@ -103,7 +114,7 @@ if ($effectiveUiProgress) {
 }
 
 if (-not (Test-Path -Path $Path)) {
-    Write-TSxLog -Message ('Creating download directory: {0}' -f $Path)
+    Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Creating download directory: {0}' -f $Path)
     if ($PSCmdlet.ShouldProcess($Path, 'Create download directory')) {
         $null = New-Item -Path $Path -ItemType Directory -Force
     }
@@ -146,7 +157,7 @@ foreach ($currentInputObject in $allInputObjects) {
         throw ('Unsupported architecture value "{0}" on pipeline object. Expected x64, arm64 or x86.' -f $architecture)
     }
 
-    Write-TSxLog -Message ('Processing UpdateId {0} (Architecture: {1}, KB: {2})' -f $updateId, $architecture, $kb)
+    Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Processing UpdateId {0} (Architecture: {1}, KB: {2})' -f $updateId, $architecture, $kb)
 
     $downloadFiles = @(Get-TSxCatalogDownloadFiles -UpdateId $updateId)
     if (-not $downloadFiles) {
@@ -158,55 +169,67 @@ foreach ($currentInputObject in $allInputObjects) {
     $sourceTitle = if ($currentInputObject.PSObject.Properties['Title']) { [string]$currentInputObject.Title } else { $null }
     $updateDisplayName = if (-not [string]::IsNullOrWhiteSpace($sourceTitle)) { $sourceTitle } else { $selectedFile.FileName }
 
-    Write-TSxLog -Message ('Selected update: {0} (UpdateId: {1})' -f $updateDisplayName, $updateId)
-    Write-TSxLog -Message ('Selected file: {0}' -f $selectedFile.FileName)
-    Write-TSxLog -Message ('Source URL: {0}' -f $selectedFile.Url)
-    Write-TSxLog -Message ('Destination: {0}' -f $destinationPath)
+    Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Selected update: {0} (UpdateId: {1})' -f $updateDisplayName, $updateId)
+    Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Selected file: {0}' -f $selectedFile.FileName)
+    Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Source URL: {0}' -f $selectedFile.Url)
+    Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Destination: {0}' -f $destinationPath)
 
     if ((Test-Path -Path $destinationPath) -and -not $Force) {
-        Write-TSxLog -Level 'WARN' -Message ('Skipping existing file (use -Force to overwrite): {0}' -f $destinationPath)
-        [pscustomobject]@{
+        Write-TSxLog -LogFilePath $script:LogFilePath -Level 'WARN' -Message ('Skipping existing file (use -Force to overwrite): {0}' -f $destinationPath)
+        $downloadResult = [pscustomobject]@{
             PSTypeName      = 'TSx.WindowsUpdate.DownloadResult'
             UpdateId        = $updateId
             KB              = $kb
             Architecture    = $architecture
             SourceTitle     = $sourceTitle
             FileName        = $selectedFile.FileName
+            Path            = $destinationPath
+            Format          = [System.IO.Path]::GetExtension($destinationPath).TrimStart('.').ToUpperInvariant()
             DownloadUrl     = $selectedFile.Url
             DestinationPath = $destinationPath
             LogPath         = $script:LogFilePath
             WasDownloaded   = $false
             WasSkipped      = $true
+            WasWhatIf       = $false
             Forced          = $false
         }
+        $downloadResult
         continue
     }
 
     if ((Test-Path -Path $destinationPath) -and $Force) {
-        Write-TSxLog -Message ('Force enabled, removing existing file: {0}' -f $destinationPath)
+        Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Force enabled, removing existing file: {0}' -f $destinationPath)
         if ($PSCmdlet.ShouldProcess($destinationPath, 'Remove existing destination file')) {
             Remove-Item -Path $destinationPath -Force
         }
     }
 
-    if ($PSCmdlet.ShouldProcess($destinationPath, ('Download {0} (UpdateId: {1})' -f $updateDisplayName, $updateId))) {
+    $downloadApproved = $PSCmdlet.ShouldProcess($destinationPath, ('Download {0} (UpdateId: {1})' -f $updateDisplayName, $updateId))
+    if ($downloadApproved) {
         $emitNativeProgress = (-not $effectiveUiProgress) -and (-not $NoProgress)
         Invoke-TSxFileDownload -Url $selectedFile.Url -DestinationPath $destinationPath -UpdateId $updateId -UpdateName $updateDisplayName -UiProgress:$effectiveUiProgress -EmitNativeProgress:$emitNativeProgress -UseLegacyTranser:$UseLegacyTranser -InformationAction Continue
-        Write-TSxLog -Message ('Download completed: {0}' -f $destinationPath)
+        Write-TSxLog -LogFilePath $script:LogFilePath -Message ('Download completed: {0}' -f $destinationPath)
+    }
+    elseif (-not $WhatIfPreference) {
+        continue
     }
 
-    [pscustomobject]@{
+    $downloadResult = [pscustomobject]@{
         PSTypeName      = 'TSx.WindowsUpdate.DownloadResult'
         UpdateId        = $updateId
         KB              = $kb
         Architecture    = $architecture
         SourceTitle     = $sourceTitle
         FileName        = $selectedFile.FileName
+        Path            = $destinationPath
+        Format          = [System.IO.Path]::GetExtension($destinationPath).TrimStart('.').ToUpperInvariant()
         DownloadUrl     = $selectedFile.Url
         DestinationPath = $destinationPath
         LogPath         = $script:LogFilePath
-        WasDownloaded   = [bool](-not $WhatIfPreference)
+        WasDownloaded   = [bool]$downloadApproved
         WasSkipped      = $false
+        WasWhatIf       = [bool]($WhatIfPreference -and -not $downloadApproved)
         Forced          = [bool]$Force
     }
+    $downloadResult
 }

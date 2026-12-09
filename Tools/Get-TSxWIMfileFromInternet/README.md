@@ -7,28 +7,31 @@ This folder contains small scripts that help you:
 - Download the file you want
 - Convert ESD to WIM format now or later
 - Refresh the Microsoft catalog list
+- Use all the scripts from a Windows Forms interface
 
 This guide is written for non-IT staff and uses copy/paste examples.
 
 ## What you need before you start
 
 - Windows PC with internet access
-- PowerShell (built into Windows)
+- Windows PowerShell 5.1 or PowerShell 7 on Windows
 - Permission to download large files
 - Enough free disk space (10 GB or more recommended)
 
-Optional (only needed for ESD to WIM conversion):
+All CLI scripts require an elevated PowerShell session. The Windows Forms UI is
+unchanged and currently remains Windows PowerShell 5.1-only.
 
-- Administrator rights (recommended)
-- DISM available (normally included in Windows)
+DISM is required for inspection and conversion (normally included in Windows).
+No files from the other tools are required.
 
 ## Files in this folder
 
 - Show-TSxESDFiles.ps1: Lists available ESD files
 - Get-TSxESDInfo.ps1: Shows which image indexes exist inside an ESD file
-- Invoke-TSxESDDownload.ps1: Downloads selected ESD and can optionally start conversion
+- Invoke-TSxESDDownload.ps1: Downloads selected ESD
 - Convert-TSxESDtoWIM.ps1: Converts an existing ESD file to WIM
 - Update-TSxESDCatalogs.ps1: Updates local catalog XML files used by the list command
+- Get-TSxWIMfileFromInternetUI.ps1: Windows Forms interface for the scripts above
 
 ## First-time setup
 
@@ -44,6 +47,20 @@ Set-Location "C:\Path\To\Get-TSxWIMfileFromInternet"
 ~~~powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ~~~
+
+## Graphical interface
+
+Start the interface with:
+
+~~~powershell
+.\Get-TSxWIMfileFromInternetUI.ps1
+~~~
+
+The interface can update catalogs, filter and select an ESD, download it,
+inspect its image indexes, and convert selected or all indexes to WIM. Long
+operations run in the background so the window remains responsive. Run the
+interface as Administrator to enable downloading, inspection, and conversion.
+The first run needs a catalog refresh if there are no local catalog files.
 
 ## Typical workflow
 
@@ -175,18 +192,15 @@ $download = $choice | .\Invoke-TSxESDDownload.ps1 -OutputPath "C:\Temp\ESD"
 $download | .\Convert-TSxESDtoWIM.ps1 -Verbose
 ~~~
 
-If you still want a single step, the downloader can start the converter for you:
+The download result is a PowerShell object with a `DownloadedPath`. Conversion
+returns a WIM path that can optionally be passed to another tool. Each script
+still works on its own with explicit paths.
 
 ~~~powershell
-$choice = .\Show-TSxESDFiles.ps1 -Language en-us -Architecture amd64 -Version 24H2 | Select-Object -First 1
-$choice | .\Invoke-TSxESDDownload.ps1 -OutputPath "C:\Temp\ESD" -ConvertToWim -WimPath "C:\Temp\ESD\install.wim"
-~~~
-
-Single-step conversion with selected indexes:
-
-~~~powershell
-$choice = .\Show-TSxESDFiles.ps1 -Language en-us -Architecture amd64 -Version 24H2 | Select-Object -First 1
-$choice | .\Invoke-TSxESDDownload.ps1 -OutputPath "C:\Temp\ESD" -ConvertToWim -Index 1,2
+$entry = .\Show-TSxESDFiles.ps1 -Language en-us -Architecture amd64 -Version 26H2 |
+    Select-Object -First 1
+$esd = $entry | .\Invoke-TSxESDDownload.ps1 -OutputPath 'D:\Images'
+$wim = $esd | .\Convert-TSxESDtoWIM.ps1 -Index 1
 ~~~
 
 ## Useful filters (plain language)
@@ -212,9 +226,17 @@ If you set OutputPath, files are saved there instead.
 
 Log files are saved here for all scripts:
 
-- %Temp%\TSxWimFileFromInternet
+- `%TEMP%\Get-TSxWIMfileFromInternet`
 
 Each script writes to its own log file (for example, Invoke-TSxESDDownload.log and Convert-TSxESDtoWIM.log).
+The bundled `Modules\TSxLogging` module writes UTF-8 entries in the format
+`[yyyy-MM-dd HH:mm:ss.fff] [INFO] message`, with `WARN` and `ERROR` levels
+where applicable. DISM writes its own `dism.log` separately. Diagnostic
+logging also occurs during `-WhatIf`.
+
+The tool also contains an initially empty `Modules\TSxWIMfileFromInternetUtility`
+module for future tool-specific functions. No script functions have been moved
+into it yet.
 
 ## Safety tips
 
@@ -309,4 +331,4 @@ What each line does:
 
 ## Version
 
-Guide date: 2026-11-26
+Guide date: 2026-11-27
