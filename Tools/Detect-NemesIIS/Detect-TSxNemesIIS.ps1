@@ -1,4 +1,3 @@
-﻿elska!
 <#
 .SYNOPSIS
     Checks an IIS host for NemesIIS and IIS worker child shells.
@@ -8,13 +7,22 @@
     Process events are indicators, not proof of compromise or its absence.
 .PARAMETER Since
     Start of the process-event search, in local time. Defaults to 30 days ago.
+.PARAMETER ComputerName
+    One or more remote Windows servers. When omitted, the local computer is checked.
+.PARAMETER CsvOutput
+    Save the detailed report as a CSV file next to the script instead of displaying the summary.
 .EXAMPLE
-    .\Detect-TSxNemesIIS.ps1 -Since (Get-Date).AddDays(-90) | ConvertTo-Json -Depth 8
+    .\Detect-TSxNemesIIS.ps1 -ComputerName SERVER01,SERVER02 -CsvOutput
 #>
 [CmdletBinding()]
 param(
     [ValidateScript({ $_ -le (Get-Date) })]
-    [datetime]$Since = (Get-Date).AddDays(-30)
+    [datetime]$Since = (Get-Date).AddDays(-30),
+    [ValidateNotNullOrEmpty()]
+    [string[]]$ComputerName,
+    [switch]$CsvOutput,
+    [Parameter(DontShow)]
+    [switch]$InternalRemote
 )
 
 Set-StrictMode -Version Latest
@@ -183,7 +191,7 @@ function Write-TSxNemesIISSummary {
 
     $shellFound = $Report.ShellStatus -eq 'SuspiciousDirectChildFound'
     $updated = $Report.ExposureStatus -eq 'UpdatedOnDiskVerifyRestart'
-    $color = if ($updated -and -not $shellFound) { 'Blue' } else { 'Red' }
+    $color = if ($updated -and $Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'Blue' } else { 'Red' }
 
     Write-Host ''
     Write-Host '============================================================' -ForegroundColor $color
@@ -242,10 +250,12 @@ function Write-TSxNemesIISSummary {
         }
         Write-Host 'The same task may appear in multiple logs. These events do not prove who created it.'
         Write-Host 'Check domain controller logs separately for domain accounts.'
-    } else {
+    } elseif ($Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') {
         Write-Host 'SHELL: No evidence was found that IIS started a checked command process.' -ForegroundColor $color
         Write-Host "The search began at $($Report.SearchStart). No findings do not prove the server is clean."
         Write-Host 'Only certain process names started directly by IIS are checked.'
+    } else {
+        Write-Host 'SHELL: The check could not be completed. Shell activity is unknown.' -ForegroundColor $color
     }
 
     $logs = @($Report.EventLogs) + @($Report.FollowUp.EventLogs)
@@ -263,9 +273,13 @@ function Write-TSxNemesIISSummary {
     }
     Write-Host ''
     Write-Host 'The detailed report contains file versions, findings, and errors.'
+    foreach ($issue in $Report.PlatformIssues) { Write-Host "  $issue" }
     Write-Host '============================================================' -ForegroundColor $color
     Write-Host ''
 }
+
+function Invoke-TSxLocalAssessment {
+param([datetime]$Since)
 
 if (-not [Environment]::Is64BitProcess -and [Environment]::Is64BitOperatingSystem) {
     throw 'Run this script in 64-bit PowerShell to avoid filesystem and registry redirection.'
@@ -354,5 +368,75 @@ $report = [pscustomobject]@{
         EventLogs = $followUpLogs
     }
 }
-Write-TSxNemesIISSummary -Report $report
 $report
+}
+
+function New-TSxRemoteFailureReport {
+    param([string]$Server, [datetime]$StartTime, [string]$Message)
+
+    [pscustomobject]@{
+        ComputerName = $Server; CheckedAt = Get-Date; CVE = 'CVE-2026-142748'
+        OSBuild = $null; IISServiceInstalled = $null; ExposureStatus = 'Unknown'
+        SystemWebFiles = @(); PlatformIssues = @("Remote check failed: $Message")
+        SearchStart = $StartTime; ShellStatus = 'Unknown'; EventLogs = @()
+        LiveShells = @(); LiveProcessIssue = $null
+        FollowUp = [pscustomobject]@{ Status = 'NotRun'; SearchStart = $null; EventLogs = @() }
+    }
+}
+
+function Get-TSxReports {
+    param([string[]]$ComputerName, [datetime]$Since, [string]$ScriptPath)
+    if ($ComputerName) {
+        $scriptText = Get-Content -LiteralPath $ScriptPath -Raw -ErrorAction Stop
+        foreach ($server in $ComputerName) {
+            try {
+                $remoteResults = @(Invoke-Command -ComputerName $server -ErrorAction Stop -ScriptBlock {
+                    param($Source, $StartTime)
+                    & ([scriptblock]::Create($Source)) -Since $StartTime -InternalRemote
+                } -ArgumentList $scriptText, $Since)
+                if ($remoteResults.Count -ne 1 -or -not $remoteResults[0].PSObject.Properties['ExposureStatus']) {
+                    throw "The remote check returned $($remoteResults.Count) reports instead of one valid report."
+                }
+                $remoteResults[0]
+            } catch {
+                New-TSxRemoteFailureReport -Server $server -StartTime $Since -Message $_.Exception.Message
+            }
+        }
+    } else {
+        Invoke-TSxLocalAssessment -Since $Since
+    }
+}
+
+function Export-TSxReports {
+    param([object[]]$Reports, [string]$Path)
+    $rows = foreach ($result in $Reports) {
+        [pscustomobject]@{
+            ComputerName = $result.ComputerName
+            CheckedAt = $result.CheckedAt
+            CVE = $result.CVE
+            ExposureStatus = $result.ExposureStatus
+            ShellStatus = $result.ShellStatus
+            SearchStart = $result.SearchStart
+            FollowUpStatus = $result.FollowUp.Status
+            ReportJson = ConvertTo-Json -InputObject $result -Depth 20 -Compress
+        }
+    }
+    $rows | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+}
+
+if ($InternalRemote) {
+    Invoke-TSxLocalAssessment -Since $Since
+    return
+}
+
+$reports = @(Get-TSxReports -ComputerName $ComputerName -Since $Since -ScriptPath $PSCommandPath)
+if ($CsvOutput) {
+    $csvPath = Join-Path $PSScriptRoot (([IO.Path]::GetFileNameWithoutExtension($PSCommandPath)) + '.csv')
+    Export-TSxReports -Reports $reports -Path $csvPath
+    Write-Host "Report saved to: $csvPath"
+} else {
+    foreach ($result in $reports) {
+        Write-TSxNemesIISSummary -Report $result
+        $result
+    }
+}
