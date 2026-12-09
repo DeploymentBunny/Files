@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Checks an IIS host for NemesIIS and IIS worker child shells.
+    Checks an IIS host for NemesIIS and IIS worker child executables.
 .DESCRIPTION
     Read-only triage for CVE-2026-142748. File versions describe the
     installed update, not necessarily what running workers have loaded.
@@ -89,7 +89,7 @@ function Convert-TSxProcessEvent {
     }
     if (-not $parent -or -not $image) { throw "Event $($Event.RecordId) is missing process or parent image." }
     if ([System.IO.Path]::GetFileName($parent) -notmatch '^w3wp\.exe$' -or
-        [System.IO.Path]::GetFileName($image) -notmatch '^(cmd|powershell|pwsh|cscript|wscript|bash|sh)\.exe$') {
+        [System.IO.Path]::GetFileName($image) -notmatch '\.exe$') {
         return
     }
     [pscustomobject]@{
@@ -173,7 +173,7 @@ function Get-TSxLiveShells {
     $byId = @{}
     foreach ($process in $processes) { $byId[[int]$process.ProcessId] = $process }
     foreach ($process in $processes) {
-        if ($process.Name -notmatch '^(cmd|powershell|pwsh|cscript|wscript|bash|sh)\.exe$') { continue }
+        if ($process.Name -notmatch '\.exe$') { continue }
         $parent = $byId[[int]$process.ParentProcessId]
         if ($parent -and $parent.Name -ieq 'w3wp.exe' -and $parent.CreationDate -and $process.CreationDate -and
             $parent.CreationDate -le $process.CreationDate) {
@@ -186,12 +186,128 @@ function Get-TSxLiveShells {
     }
 }
 
+function Get-TSxIisLogDirectories {
+    param([string]$ConfigPath = (Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'))
+
+    $paths = [System.Collections.Generic.List[string]]::new()
+    $issues = [System.Collections.Generic.List[string]]::new()
+    $paths.Add([Environment]::ExpandEnvironmentVariables('%SystemDrive%\inetpub\logs\LogFiles'))
+    try {
+        [xml]$config = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop
+        foreach ($node in $config.SelectNodes('/configuration/system.applicationHost/sites/siteDefaults/logFile | /configuration/system.applicationHost/sites/site/logFile | /configuration/system.applicationHost/log/centralW3CLogFile')) {
+            $directory = $node.GetAttribute('directory')
+            if ($directory) { $paths.Add([Environment]::ExpandEnvironmentVariables($directory)) }
+            if ($node.HasAttribute('logFormat') -and $node.GetAttribute('logFormat') -ne 'W3C') {
+                $issues.Add("A configured IIS log uses $($node.GetAttribute('logFormat')) format; only W3C logs are checked.")
+            }
+        }
+    } catch { $issues.Add("Cannot read IIS log configuration ${ConfigPath}: $($_.Exception.Message)") }
+    [pscustomobject]@{ Paths = @($paths | Select-Object -Unique); Issues = @($issues.ToArray()) }
+}
+
+function Test-TSxShellRequest {
+    param([string]$Request)
+
+    $decoded = $Request
+    for ($i = 0; $i -lt 2; $i++) {
+        $decoded = [System.Net.WebUtility]::UrlDecode($decoded)
+        $decoded = [regex]::Replace($decoded, '(?i)%u([0-9a-f]{4})', {
+            param($match)
+            $code = [convert]::ToInt32($match.Groups[1].Value, 16)
+            if ($code -ge 0xd800 -and $code -le 0xdfff) { return $match.Value }
+            [string][char]$code
+        })
+    }
+    $decoded = $decoded.Normalize([System.Text.NormalizationForm]::FormKC)
+    return ($decoded -match '(?i)(wscript\s*\.\s*shell|system\s*\.\s*diagnostics\s*\.\s*process|processstartinfo)' -and
+        $decoded -match '(?i)(\.\s*(exec|run|start)\s*\(|\bprocess\s*::\s*start\s*\()')
+}
+
+function Get-TSxIisLogEvidence {
+    param([string[]]$Directories, [datetime]$StartTime)
+
+    $findings = [System.Collections.Generic.List[object]]::new()
+    $issues = [System.Collections.Generic.List[string]]::new()
+    $seenFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $filesScanned = 0
+    $cutoff = $StartTime.ToUniversalTime()
+    foreach ($directory in $Directories) {
+        try {
+            $files = @(Get-ChildItem -LiteralPath $directory -Filter '*.log' -File -Recurse -ErrorAction Stop)
+            if ($files.Count -eq 0) { $issues.Add("No IIS log files found in ${directory}.") }
+        } catch {
+            $issues.Add("Cannot enumerate IIS logs in ${directory}: $($_.Exception.Message)")
+            continue
+        }
+        foreach ($file in $files) {
+            if (-not $seenFiles.Add($file.FullName)) { continue }
+            $reader = $null
+            $fields = @()
+            $lineNumber = 0
+            $missingFieldsReported = $false
+            $invalidRowReported = $false
+            try {
+                $reader = [System.IO.StreamReader]::new($file.FullName, [System.Text.Encoding]::UTF8, $true)
+                $filesScanned++
+                while ($null -ne ($line = $reader.ReadLine())) {
+                    $lineNumber++
+                    if ($line -match '^#Fields:\s*(.+)$') {
+                        $fields = @($Matches[1] -split '\s+')
+                        continue
+                    }
+                    if (-not $line -or $line.StartsWith('#')) { continue }
+                    if ($fields -notcontains 'cs-uri-stem') {
+                        if (-not $missingFieldsReported) {
+                            $issues.Add("Missing W3C cs-uri-stem field in $($file.FullName); some entries were not checked.")
+                            $missingFieldsReported = $true
+                        }
+                        continue
+                    }
+                    $values = @($line -split ' ')
+                    if ($values.Count -ne $fields.Count) {
+                        if (-not $invalidRowReported) {
+                            $issues.Add("Malformed W3C log row in $($file.FullName); some entries were not checked.")
+                            $invalidRowReported = $true
+                        }
+                        continue
+                    }
+                    $row = @{}
+                    for ($i = 0; $i -lt $fields.Count; $i++) { $row[$fields[$i]] = $values[$i] }
+                    $request = "$($row['cs-uri-stem']) $($row['cs-uri-query'])"
+                    if (-not (Test-TSxShellRequest -Request $request)) { continue }
+                    $timestamp = [datetime]::MinValue
+                    $validTime = [datetime]::TryParseExact(
+                        "$($row['date']) $($row['time'])", 'yyyy-MM-dd HH:mm:ss',
+                        [Globalization.CultureInfo]::InvariantCulture,
+                        [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal,
+                        [ref]$timestamp)
+                    if ($validTime -and $timestamp -lt $cutoff) { continue }
+                    if (-not $validTime) { $issues.Add("Cannot determine the UTC timestamp of suspicious entry $($file.FullName):$lineNumber.") }
+                    $findings.Add([pscustomobject]@{
+                        Path = $file.FullName; LineNumber = $lineNumber
+                        TimeUtc = if ($validTime) { $timestamp } else { $null }
+                        ClientIP = $row['c-ip']; Method = $row['cs-method']
+                        UriStem = $row['cs-uri-stem']; UriQuery = $row['cs-uri-query']
+                        HttpStatus = $row['sc-status']; RawLine = $line
+                    })
+                }
+            } catch { $issues.Add("Cannot read IIS log $($file.FullName): $($_.Exception.Message)") }
+            finally { if ($reader) { $reader.Dispose() } }
+        }
+    }
+    [pscustomobject]@{
+        Directories = @($Directories); FilesScanned = $filesScanned
+        Issues = @($issues.ToArray()); Findings = @($findings.ToArray())
+    }
+}
+
 function Write-TSxNemesIISSummary {
     param([Parameter(Mandatory)]$Report)
 
     $shellFound = $Report.ShellStatus -eq 'SuspiciousDirectChildFound'
+    $requestFound = $Report.IisLogs.Findings.Count -gt 0
     $updated = $Report.ExposureStatus -eq 'UpdatedOnDiskVerifyRestart'
-    $color = if ($updated -and $Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'Blue' } else { 'Red' }
+    $color = if ($updated -and -not $requestFound -and $Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'Blue' } else { 'Red' }
 
     Write-Host ''
     Write-Host '============================================================' -ForegroundColor $color
@@ -220,7 +336,7 @@ function Write-TSxNemesIISSummary {
 
     Write-Host ''
     if ($shellFound) {
-        Write-Host 'SHELL: A command process started directly by IIS was found.' -ForegroundColor $color
+        Write-Host 'PROCESS: An executable started directly by IIS was found.' -ForegroundColor $color
         Write-Host 'This may be normal activity or a security incident. Contact your security team immediately.'
         Write-Host 'Installing an update does not remove an existing compromise.'
         foreach ($log in $Report.EventLogs) {
@@ -235,6 +351,28 @@ function Write-TSxNemesIISSummary {
             if ($finding.CommandLine) { Write-Host "  Command: $($finding.CommandLine)" }
         }
 
+    } elseif ($Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') {
+        Write-Host 'PROCESS: No evidence was found that IIS directly started an executable.' -ForegroundColor $color
+        Write-Host "The search began at $($Report.SearchStart). No findings do not prove the server is clean."
+        Write-Host 'Only executables started directly by IIS are checked.'
+    } else {
+        Write-Host 'SHELL: The check could not be completed. Shell activity is unknown.' -ForegroundColor $color
+    }
+
+    if ($requestFound) {
+        Write-Host ''
+        Write-Host 'IIS LOG: A request containing code to start a process was found.' -ForegroundColor Red
+        Write-Host 'This is a possible attack. The request and HTTP status alone do not prove that the command ran.'
+        Write-Host 'Contact your security team immediately and investigate the server and related logs.'
+        foreach ($finding in $Report.IisLogs.Findings) {
+            Write-Host "  UTC: $($finding.TimeUtc), client: $($finding.ClientIP), HTTP status: $($finding.HttpStatus)"
+            Write-Host "  Log: $($finding.Path), line: $($finding.LineNumber)"
+            if ($finding.HttpStatus -eq '200') {
+                Write-Host '  HTTP 200 means the server returned success; it does not confirm the command executed.'
+            }
+        }
+    }
+    if ($shellFound -or $requestFound) {
         Write-Host ''
         Write-Host "ACCOUNTS AND SCHEDULED TASKS: Local logs from $($Report.FollowUp.SearchStart) until now."
         foreach ($kind in @('Account', 'ScheduledTask')) {
@@ -250,17 +388,11 @@ function Write-TSxNemesIISSummary {
         }
         Write-Host 'The same task may appear in multiple logs. These events do not prove who created it.'
         Write-Host 'Check domain controller logs separately for domain accounts.'
-    } elseif ($Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') {
-        Write-Host 'SHELL: No evidence was found that IIS started a checked command process.' -ForegroundColor $color
-        Write-Host "The search began at $($Report.SearchStart). No findings do not prove the server is clean."
-        Write-Host 'Only certain process names started directly by IIS are checked.'
-    } else {
-        Write-Host 'SHELL: The check could not be completed. Shell activity is unknown.' -ForegroundColor $color
     }
 
     $logs = @($Report.EventLogs) + @($Report.FollowUp.EventLogs)
     $logsWithIssues = @($logs | Where-Object { $_.Issues.Count -gt 0 })
-    if ($logsWithIssues.Count -gt 0 -or $Report.LiveProcessIssue) {
+    if ($logsWithIssues.Count -gt 0 -or $Report.LiveProcessIssue -or $Report.IisLogs.Issues.Count -gt 0) {
         Write-Host ''
         Write-Host 'WARNING: Events may have been missed because logs or process information are incomplete.' -ForegroundColor Red
         foreach ($log in $logsWithIssues) {
@@ -269,6 +401,8 @@ function Write-TSxNemesIISSummary {
             if ($log.Issues.Count -gt 3) { Write-Host '    See the report for more details.' }
         }
         if ($Report.LiveProcessIssue) { Write-Host "  Could not check running processes: $($Report.LiveProcessIssue)" }
+        foreach ($issue in @($Report.IisLogs.Issues | Select-Object -First 3)) { Write-Host "  IIS log: $issue" }
+        if ($Report.IisLogs.Issues.Count -gt 3) { Write-Host '  See the report for more IIS log details.' }
         Write-Host 'Missing events do not prove nothing happened. Check logging and other security data.'
     }
     Write-Host ''
@@ -337,10 +471,13 @@ $eventLogs = @(
 $live = @()
 $liveIssue = $null
 try { $live = @(Get-TSxLiveShells) } catch { $liveIssue = $_.Exception.Message }
+$iisLogConfig = Get-TSxIisLogDirectories
+$iisLogs = Get-TSxIisLogEvidence -Directories $iisLogConfig.Paths -StartTime $Since
+$iisLogs.Issues = @($iisLogConfig.Issues) + @($iisLogs.Issues)
 $findingCount = @($eventLogs | ForEach-Object { $_.Findings }).Count + $live.Count
 $followUpStart = (Get-Date).AddHours(-24)
 $followUpLogs = @()
-if ($findingCount -gt 0) {
+if ($findingCount -gt 0 -or $iisLogs.Findings.Count -gt 0) {
     $followUpLogs = @(
         Get-TSxAuditEvents -LogName 'Security' -EventId 4720 -StartTime $followUpStart -Kind Account
         Get-TSxAuditEvents -LogName 'Security' -EventId 4698 -StartTime $followUpStart -Kind ScheduledTask
@@ -362,9 +499,10 @@ $report = [pscustomobject]@{
     EventLogs = $eventLogs
     LiveShells = $live
     LiveProcessIssue = $liveIssue
+    IisLogs = $iisLogs
     FollowUp = [pscustomobject]@{
-        Status = if ($findingCount -gt 0) { 'Checked' } else { 'NotRunNoShellFinding' }
-        SearchStart = if ($findingCount -gt 0) { $followUpStart } else { $null }
+        Status = if ($findingCount -gt 0 -or $iisLogs.Findings.Count -gt 0) { 'Checked' } else { 'NotRunNoShellFinding' }
+        SearchStart = if ($findingCount -gt 0 -or $iisLogs.Findings.Count -gt 0) { $followUpStart } else { $null }
         EventLogs = $followUpLogs
     }
 }
@@ -380,6 +518,7 @@ function New-TSxRemoteFailureReport {
         SystemWebFiles = @(); PlatformIssues = @("Remote check failed: $Message")
         SearchStart = $StartTime; ShellStatus = 'Unknown'; EventLogs = @()
         LiveShells = @(); LiveProcessIssue = $null
+        IisLogs = [pscustomobject]@{ Directories = @(); FilesScanned = 0; Issues = @('Remote IIS logs were not checked.'); Findings = @() }
         FollowUp = [pscustomobject]@{ Status = 'NotRun'; SearchStart = $null; EventLogs = @() }
     }
 }
@@ -407,21 +546,96 @@ function Get-TSxReports {
     }
 }
 
+function ConvertTo-TSxExcelText {
+    param([AllowEmptyString()][string]$Text)
+
+    if ($Text -match '^[\s]*[=+\-@]') { return "'$Text" }
+    return $Text
+}
+
 function Export-TSxReports {
     param([object[]]$Reports, [string]$Path)
-    $rows = foreach ($result in $Reports) {
-        [pscustomobject]@{
-            ComputerName = $result.ComputerName
-            CheckedAt = $result.CheckedAt
-            CVE = $result.CVE
-            ExposureStatus = $result.ExposureStatus
-            ShellStatus = $result.ShellStatus
-            SearchStart = $result.SearchStart
-            FollowUpStatus = $result.FollowUp.Status
-            ReportJson = ConvertTo-Json -InputObject $result -Depth 20 -Compress
+
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($report in $Reports) {
+        $requestFound = $report.IisLogs.Findings.Count -gt 0
+        $processFound = $report.ShellStatus -eq 'SuspiciousDirectChildFound'
+        $result = if ($processFound -or $requestFound) { 'INVESTIGATE' }
+                  elseif ($report.ExposureStatus -eq 'PotentiallyVulnerable') { 'UPDATE REQUIRED' }
+                  elseif ($report.ExposureStatus -eq 'UpdatedOnDiskVerifyRestart' -and $report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'UPDATED ON DISK' }
+                  else { 'UNKNOWN' }
+        $update = switch ($report.ExposureStatus) {
+            'UpdatedOnDiskVerifyRestart' { 'Updated on disk; verify restart' }
+            'PotentiallyVulnerable' { 'One or more files are outdated' }
+            'IISNotDetected' { 'IIS service not found' }
+            default { 'Unknown' }
+        }
+        $shell = switch ($report.ShellStatus) {
+            'SuspiciousDirectChildFound' { 'IIS child executable found' }
+            'NoDirectChildFoundNotProofOfSafety' { 'Not found; not proof of safety' }
+            default { 'Unknown' }
+        }
+        $action = if ($processFound -or $requestFound) { 'Contact security team, investigate, and install the update if needed.' }
+                  elseif ($report.ExposureStatus -eq 'PotentiallyVulnerable') { 'Install the security update and restart.' }
+                  elseif ($result -eq 'UPDATED ON DISK') { 'Verify restart and review logging gaps.' }
+                  else { 'Investigate why the check could not determine the status.' }
+
+        $evidence = [System.Collections.Generic.List[object]]::new()
+        $evidence.Add([pscustomobject]@{
+            Type = 'Summary'; Time = $report.CheckedAt; Item = $report.CVE; Source = ''
+            Details = "OS build: $($report.OSBuild); IIS service installed: $($report.IISServiceInstalled); search start: $($report.SearchStart); follow-up: $($report.FollowUp.Status); follow-up start: $($report.FollowUp.SearchStart)"
+        })
+        foreach ($file in $report.SystemWebFiles) {
+            $evidence.Add([pscustomobject]@{ Type = 'System.Web file'; Time = ''; Item = $file.Path; Source = 'Disk'; Details = "Version: $($file.Version); fixed version: $($file.FixedVersion); status: $($file.Status)" })
+        }
+        foreach ($log in $report.EventLogs + $report.FollowUp.EventLogs) {
+            $evidence.Add([pscustomobject]@{ Type = 'Event log coverage'; Time = $log.OldestRetainedEvent; Item = "Event ID $($log.EventId)"; Source = $log.Log; Details = "Enabled: $($log.Enabled); events examined: $($log.EventsExamined); time is the oldest retained event" })
+            foreach ($issue in $log.Issues) {
+                $evidence.Add([pscustomobject]@{ Type = 'Warning'; Time = ''; Item = "Event ID $($log.EventId)"; Source = $log.Log; Details = $issue })
+            }
+            foreach ($finding in $log.Findings) {
+                if ($log.Kind -eq 'Shell') {
+                    $evidence.Add([pscustomobject]@{ Type = 'IIS child process'; Time = $finding.TimeCreated; Item = $finding.Image; Source = "$($finding.Source), record $($finding.RecordId)"; Details = "Parent: $($finding.ParentImage); user: $($finding.User); command: $($finding.CommandLine)" })
+                } else {
+                    $nameField = if ($log.Kind -eq 'Account') { 'TargetUserName' } else { 'TaskName' }
+                    $nameProperty = $finding.EventData.PSObject.Properties[$nameField]
+                    $name = if ($nameProperty -and $nameProperty.Value) { [string]$nameProperty.Value } else { '(name missing)' }
+                    $type = if ($log.Kind -eq 'Account') { 'Account created' } else { 'Scheduled task created' }
+                    $details = @($finding.EventData.PSObject.Properties | ForEach-Object { "$($_.Name): $($_.Value)" }) -join '; '
+                    $evidence.Add([pscustomobject]@{ Type = $type; Time = $finding.TimeCreated; Item = $name; Source = "$($finding.Source), event $($finding.EventId), record $($finding.RecordId)"; Details = $details })
+                }
+            }
+        }
+        foreach ($finding in $report.LiveShells) {
+            $evidence.Add([pscustomobject]@{ Type = 'Running IIS child process'; Time = $finding.TimeCreated; Item = $finding.Image; Source = "Process ID $($finding.ProcessId)"; Details = "Parent: $($finding.ParentImage); parent process ID: $($finding.ParentProcessId); command: $($finding.CommandLine)" })
+        }
+        $evidence.Add([pscustomobject]@{ Type = 'IIS log coverage'; Time = ''; Item = "$($report.IisLogs.FilesScanned) files scanned"; Source = $report.IisLogs.Directories -join '; '; Details = 'Only accessible W3C log files were checked.' })
+        foreach ($finding in $report.IisLogs.Findings) {
+            $evidence.Add([pscustomobject]@{ Type = 'Suspicious IIS request'; Time = $finding.TimeUtc; Item = "Client: $($finding.ClientIP); HTTP: $($finding.HttpStatus)"; Source = "$($finding.Path), line $($finding.LineNumber)"; Details = $finding.RawLine })
+        }
+        foreach ($issue in @($report.PlatformIssues) + @($report.IisLogs.Issues)) {
+            $evidence.Add([pscustomobject]@{ Type = 'Warning'; Time = ''; Item = ''; Source = ''; Details = $issue })
+        }
+        if ($report.LiveProcessIssue) {
+            $evidence.Add([pscustomobject]@{ Type = 'Warning'; Time = ''; Item = 'Running processes'; Source = ''; Details = $report.LiveProcessIssue })
+        }
+
+        foreach ($entry in $evidence) {
+            $details = [string]$entry.Details
+            $parts = [Math]::Max(1, [Math]::Ceiling($details.Length / 30000.0))
+            for ($part = 0; $part -lt $parts; $part++) {
+                $offset = $part * 30000
+                $length = [Math]::Min(30000, $details.Length - $offset)
+                $rows.Add([pscustomobject]@{
+                    Server = ConvertTo-TSxExcelText ([string]$report.ComputerName); Result = $result; Update = $update; Shell = $shell
+                    Type = if ($parts -gt 1) { "$($entry.Type) (part $($part + 1) of $parts)" } else { $entry.Type }
+                    Time = $entry.Time; Item = ConvertTo-TSxExcelText ([string]$entry.Item); Source = ConvertTo-TSxExcelText ([string]$entry.Source)
+                    Details = ConvertTo-TSxExcelText ($details.Substring($offset, $length)); Action = $action
+                })
+            }
         }
     }
-    $rows | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8 -ErrorAction Stop
+    $rows | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8 -UseCulture -ErrorAction Stop
 }
 
 if ($InternalRemote) {
@@ -437,6 +651,5 @@ if ($CsvOutput) {
 } else {
     foreach ($result in $reports) {
         Write-TSxNemesIISSummary -Report $result
-        $result
     }
 }

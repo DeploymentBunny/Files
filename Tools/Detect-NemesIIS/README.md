@@ -15,20 +15,22 @@ Read-only triage for CVE-2026-142748 (NemesIIS), affecting IIS with ASP.NET **Fr
 
 Without `-ComputerName`, the local server is checked. Remote checks require PowerShell Remoting/WinRM and administrator access on each target; run elevated for a local check. A failed remote connection is included as an unknown result rather than omitted. Results are collected one server at a time.
 
-By default, the script shows a color-coded summary and emits one PowerShell object per server. `-Since (Get-Date).AddDays(-90)` changes the shell-event search period from its default of 30 days. With `-CsvOutput`, no interactive summary or report objects are emitted: the script writes `Detect-TSxNemesIIS.csv` beside the script, replacing an existing file of that name. Each server gets one row, with the complete detailed report in the `ReportJson` column. The script directory must be writable.
+By default, the script shows only a color-coded text summary. `-Since (Get-Date).AddDays(-90)` changes the log search period from its default of 30 days. With `-CsvOutput`, it writes `Detect-TSxNemesIIS.csv` beside the script, replacing an existing file of that name. The script directory must be writable.
+
+The CSV uses the local Windows list separator and UTF-8 so it can be opened in Excel. Each server has a summary row followed by rows for files, process and IIS log findings, log coverage, and warnings. Long evidence is split across numbered rows. Text that could be interpreted as an Excel formula is prefixed with an apostrophe.
 
 It does not send requests to IIS or modify the target server. Reports can contain sensitive process command lines and user names; protect them accordingly.
 
 ## Color-coded summary
 
-In interactive mode, an English summary is shown in the console. The detailed report remains a PowerShell object that can be passed through the pipeline.
+In interactive mode, an English summary is shown in the console; no report object is emitted.
 
 | Color | Meaning |
 |---|---|
-| Blue | Files on disk are updated and no checked shell process was found. |
-| Red | Files are older than the security update, a shell process was found, or the update status cannot be determined. |
+| Blue | Files on disk are updated and no direct IIS child executable or suspicious request was found. |
+| Red | Files are older than the security update, a direct IIS child executable or suspicious request was found, or the update status cannot be determined. |
 
-Blue does not prove that the server is clean or that IIS is using the updated files. Check the restart and any warnings about missing logs. A shell finding may be legitimate and needs investigation. If a shell is found, the summary also shows local accounts and scheduled tasks created in the last 24 hours. Details and logging limitations are in the report.
+Blue does not prove that the server is clean or that IIS is using the updated files. Check the restart and any warnings about missing logs. A shell finding may be legitimate and needs investigation. When a shell or suspicious request is found, the summary also shows local accounts and scheduled tasks created in the last 24 hours.
 
 ## Exposure assessment
 
@@ -40,15 +42,19 @@ The version table reflects available information on 9 December 2026 and must be 
 
 ## Shell evidence
 
-The script looks for direct children of `w3wp.exe` named `cmd.exe`, `powershell.exe`, `pwsh.exe`, `cscript.exe`, `wscript.exe`, `bash.exe` or `sh.exe`, in Security event 4688, Sysmon event 1, and currently running processes. Review event times, parent, user, command line and record IDs with other telemetry. A finding can be legitimate and does not prove exploitation or link it to NemesIIS.
+The script looks for any executable started directly by `w3wp.exe`, in Security event 4688, Sysmon event 1, and currently running processes. Review event times, parent, user, command line and record IDs with other telemetry. Such processes can be legitimate, including ASP.NET compiler processes, and do not by themselves prove exploitation or link it to NemesIIS.
+
+It also scans accessible IIS W3C log files in the default and configured log directories for request URLs containing recognizable process-start code. It reads the configured `#Fields` for each log and applies `-Since` to the UTC event time. The report includes the source address, HTTP status, file and line; the CSV also contains the original log entry. An HTTP 200 response means the request received a successful HTTP response, **not** that the command definitely ran. Treat the request as an incident indicator and corroborate execution using process, EDR and application evidence.
+
+Only recognizable patterns in locally available, uncompressed W3C logs are checked. Disabled logging, missing URI fields, non-W3C formats, deleted or archived logs, HTTPERR logs, upstream proxy or WAF logs, encoded or different payloads and in-memory execution can be missed. Configured directories and read errors are reported. A missing finding is not evidence that an attack did not occur.
 
 **NoDirectChildFoundNotProofOfSafety** is not a clean bill of health. Logs may be disabled, missing, inaccessible, cleared, overwritten or lack process-creation auditing. `EventLogs` reports errors, event counts and oldest retained event, but even an apparently complete log cannot prove that auditing was enabled throughout the period. Security 4688 needs process-creation auditing; command lines require the corresponding audit policy. Sysmon must have recorded process creation. Logging and EDR/WAF telemetry may reside elsewhere.
 
-This is not a general web-shell or incident-compromise scanner: it cannot find in-process code execution, indirect descendants, renamed executables, other interpreters, processes that exited without recorded events, or all web shells. Investigate suspected compromise with incident-response and EDR tooling; patching does not remove a compromise.
+This is not a general web-shell or incident-compromise scanner: it cannot find in-process code execution, indirect descendants, processes that exited without recorded events, or all web shells. Investigate suspected compromise with incident-response and EDR tooling; patching does not remove a compromise.
 
 ## Follow-up after a shell finding
 
-When any direct shell child is found, `FollowUp` searches the **local** logs for the last 24 hours, independently of `-Since`:
+When a direct shell child or suspicious IIS request is found, the script searches the **local** logs for the last 24 hours, independently of `-Since`:
 
 - Security event 4720: user account created.
 - Security event 4698 and Task Scheduler Operational event 106: scheduled task created.
