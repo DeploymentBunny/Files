@@ -79,7 +79,7 @@ Describe 'Process and follow-up event evidence' {
     It 'reports a missing log as an issue' {
         Mock Get-WinEvent { throw 'Access denied or log missing' }
         $result = Get-TSxAuditEvents -LogName Security -EventId 4688 -StartTime (Get-Date).AddDays(-1)
-        $result.Issues | Should -Match 'Cannot read log'
+        ($result.Issues -join "`n") | Should -Match 'Cannot read log'
         $result.Findings.Count | Should -Be 0
     }
 
@@ -92,7 +92,7 @@ Describe 'Process and follow-up event evidence' {
         $result = Get-TSxAuditEvents -LogName 'Microsoft-Windows-Sysmon/Operational' -EventId 1 -StartTime ([datetime]'2026-12-01')
         $result.EventsExamined | Should -Be 1
         $result.Findings.Count | Should -Be 1
-        $result.Issues | Should -Match 'oldest retained event'
+        ($result.Issues -join "`n") | Should -Match 'oldest retained event'
     }
 
     It 'preserves account and task event details' {
@@ -143,6 +143,9 @@ Describe 'Assessment integration' {
             [pscustomobject]@{ Log = $LogName; EventId = $EventId; Enabled = $true; OldestRetainedEvent = $null; EventsExamined = 0; Issues = @('No events'); Findings = $findings }
         }
         Mock Get-TSxLiveShells {}
+        Mock Get-TSxHttpErrEvidence { [pscustomobject]@{ Findings = @(); Issues = @() } }
+        Mock Get-TSxLoadedSystemWeb { [pscustomobject]@{ WorkersExamined = 0; Files = @(); Issues = @() } }
+        Mock Get-TSxPersistenceEvidence { [pscustomobject]@{ Findings = @(); Issues = @() } }
         Mock Get-TSxPendingReboot { [pscustomobject]@{ Status = 'No'; Reasons = @(); Issues = @() } }
         Mock Get-TSxIisLogDirectories { [pscustomobject]@{ Paths = @(); Issues = @() } }
         Mock Get-TSxIisLogEvidence {
@@ -192,6 +195,23 @@ Describe 'Assessment integration' {
         $result = & $script:assessment (Get-Date).AddDays(-1)
         $result.ShellStatus | Should -Be 'NoDirectChildFoundNotProofOfSafety'
         $result.IisLogs.Findings.Count | Should -Be 1
+        $result.FollowUp.Status | Should -Be 'Checked'
+        $result.FollowUp.EventLogs.Count | Should -Be 3
+    }
+
+    It 'starts account and task follow-up for HTTPERR or persistence findings' -TestCases @(
+        @{ Source = 'HTTPERR' }
+        @{ Source = 'Persistence' }
+    ) {
+        param($Source)
+        $script:fileStatus = 'UpdatedOnDisk'
+        if ($Source -eq 'HTTPERR') {
+            Mock Get-TSxHttpErrEvidence { [pscustomobject]@{ Findings = @([pscustomobject]@{ HttpStatus = '400' }); Issues = @() } }
+        } else {
+            Mock Get-TSxPersistenceEvidence { [pscustomobject]@{ Findings = @([pscustomobject]@{ Kind = 'ServiceInstalled' }); Issues = @() } }
+        }
+        $result = & $script:assessment (Get-Date).AddDays(-1)
+        $result.ShellStatus | Should -Be 'NoDirectChildFoundNotProofOfSafety'
         $result.FollowUp.Status | Should -Be 'Checked'
         $result.FollowUp.EventLogs.Count | Should -Be 3
     }
@@ -308,7 +328,7 @@ Describe 'IIS log request detection' {
         $result = Get-TSxIisLogEvidence -Directories @($script:root) -StartTime (Get-Date).AddDays(-1)
         $result.Findings.Count | Should -Be 1
         $result.Findings[0].TimeUtc | Should -BeNullOrEmpty
-        $result.Issues | Should -Match 'Cannot determine the UTC timestamp'
+        ($result.Issues -join "`n") | Should -Match 'Cannot determine the UTC timestamp'
     }
 
     It 'discovers configured custom IIS log directories and warns about non-W3C logs' {
@@ -401,8 +421,12 @@ Describe 'Color-coded explanatory summary' {
             ShellStatus = 'NoDirectChildFoundNotProofOfSafety'; SearchStart = [datetime]'2026-12-01'
             EventLogs = @(); LiveShells = @(); LiveProcessIssue = $null; PlatformIssues = @()
             IisLogs = [pscustomobject]@{ Findings = @(); Issues = @() }
+            HttpErr = [pscustomobject]@{ Findings = @(); Issues = @() }
+            LoadedSystemWeb = [pscustomobject]@{ WorkersExamined = 0; Files = @(); Issues = @() }
+            Persistence = [pscustomobject]@{ Findings = @(); Issues = @() }
+            Coverage = [pscustomobject]@{ Status = 'Observed data only'; Gaps = @(); Meaning = 'Not a clean bill of health.' }
             PendingReboot = [pscustomobject]@{ Status = 'No'; Reasons = @(); Issues = @() }
-            FollowUp = [pscustomobject]@{ SearchStart = $null; EventLogs = @() }
+            FollowUp = [pscustomobject]@{ Status = 'NotRunNoShellFinding'; SearchStart = $null; EventLogs = @() }
         }
     }
 
@@ -430,14 +454,15 @@ Describe 'Color-coded explanatory summary' {
 
     It 'shows local accounts and tasks and warns about incomplete logs' {
         $script:report.ShellStatus = 'SuspiciousDirectChildFound'
+        $script:report.FollowUp.Status = 'Checked'
         $script:report.FollowUp.SearchStart = [datetime]'2026-12-08'
         $script:report.EventLogs = @([pscustomobject]@{
             Log = 'Security'; EventId = 4688; Issues = @('Log is unavailable')
-            Findings = @([pscustomobject]@{ Source = 'Security'; RecordId = 42; TimeCreated = '10:00'; Image = 'cmd.exe'; CommandLine = 'cmd.exe /c whoami' })
+            Findings = @([pscustomobject]@{ Source = 'Security'; RecordId = 42; TimeCreated = [datetime]'2026-12-09T10:00:00'; Image = 'cmd.exe'; CommandLine = 'cmd.exe /c whoami' })
         })
         $script:report.FollowUp.EventLogs = @(
-            [pscustomobject]@{ Kind = 'Account'; Issues = @(); Findings = @([pscustomobject]@{ EventData = [pscustomobject]@{ TargetUserName = 'newuser' }; TimeCreated = '10:01'; Source = 'Security'; RecordId = 43 }) }
-            [pscustomobject]@{ Kind = 'ScheduledTask'; Issues = @(); Findings = @([pscustomobject]@{ EventData = [pscustomobject]@{ TaskName = '\Example' }; TimeCreated = '10:02'; Source = 'Security'; RecordId = 44 }) }
+            [pscustomobject]@{ Kind = 'Account'; Issues = @(); Findings = @([pscustomobject]@{ EventData = [pscustomobject]@{ TargetUserName = 'newuser' }; TimeCreated = [datetime]'2026-12-09T10:01:00'; Source = 'Security'; RecordId = 43 }) }
+            [pscustomobject]@{ Kind = 'ScheduledTask'; Issues = @(); Findings = @([pscustomobject]@{ EventData = [pscustomobject]@{ TaskName = '\Example' }; TimeCreated = [datetime]'2026-12-09T10:02:00'; Source = 'Security'; RecordId = 44 }) }
         )
         Write-TSxNemesIISSummary -Report $script:report
         $text = ($script:messages.Text -join "`n")
@@ -452,8 +477,10 @@ Describe 'Color-coded explanatory summary' {
         $script:report.IisLogs.Findings = @([pscustomobject]@{
             TimeUtc = [datetime]'2026-12-09T10:43:15Z'; ClientIP = '192.0.2.1'
             HttpStatus = '200'; Path = 'C:\logs\test.log'; LineNumber = 3
+            Indicators = 'Command or process reference'
         })
         $script:report.FollowUp.SearchStart = [datetime]'2026-12-08'
+        $script:report.FollowUp.Status = 'Checked'
         Write-TSxNemesIISSummary -Report $script:report
         $header = @($script:messages | Where-Object Text -like '*RESULTS FOR*')[0]
         $header.Color.ToString() | Should -Be 'Red'
@@ -508,6 +535,7 @@ Describe 'Local and remote execution and CSV output' {
         $report.IisLogs.Findings = @([pscustomobject]@{
             TimeUtc = [datetime]'2026-12-09T10:43:15Z'; ClientIP = '192.0.2.1'; HttpStatus = '200'
             Path = 'C:\iis.log'; LineNumber = 2; RawLine = '=dangerous,entry'
+            Indicators = 'Command or process reference'
         })
         $report.FollowUp.EventLogs = @([pscustomobject]@{
             Log = 'Security'; EventId = 4720; Kind = 'Account'; Enabled = $true
