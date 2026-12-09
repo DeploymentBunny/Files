@@ -143,6 +143,7 @@ Describe 'Assessment integration' {
             [pscustomobject]@{ Log = $LogName; EventId = $EventId; Enabled = $true; OldestRetainedEvent = $null; EventsExamined = 0; Issues = @('No events'); Findings = $findings }
         }
         Mock Get-TSxLiveShells {}
+        Mock Get-TSxPendingReboot { [pscustomobject]@{ Status = 'No'; Reasons = @(); Issues = @() } }
         Mock Get-TSxIisLogDirectories { [pscustomobject]@{ Paths = @(); Issues = @() } }
         Mock Get-TSxIisLogEvidence {
             $findings = @(if ($script:foundRequest) { [pscustomobject]@{ HttpStatus = '200' } })
@@ -236,6 +237,50 @@ Describe 'IIS log request detection' {
         $result.Findings[0].HttpStatus | Should -Be '404'
     }
 
+    It 'detects shell and related tool references in paths and queries' -TestCases @(
+        @{ Request = '/run.aspx?tool=PoWeRsHeLl.ExE' }
+        @{ Request = '/CMD.exe' }
+        @{ Request = '/run.aspx?tool=WSH.EXE' }
+        @{ Request = '/run.aspx?tool=wscript.exe' }
+        @{ Request = '/run.aspx?tool=cscript.exe' }
+        @{ Request = '/run.aspx?tool=pwsh.exe' }
+        @{ Request = '/run.aspx?tool=whoami.exe' }
+        @{ Request = '/run.aspx?tool=mshta.exe' }
+        @{ Request = '/run.aspx?tool=rundll32.exe' }
+        @{ Request = '/run.aspx?tool=regsvr32.exe' }
+        @{ Request = '/run.aspx?command=cmd+/c+whoami' }
+        @{ Request = '/run.aspx?command=powershell+-EncodedCommand+example' }
+        @{ Request = '/run.aspx?command=pwsh+-Command+Get-Date' }
+        @{ Request = '/run.aspx?command=cscript+test.vbs' }
+        @{ Request = '/run.aspx?command=wscript+//B+test.js' }
+        @{ Request = '/run.aspx?command=whoami+/all' }
+        @{ Request = '/run.aspx?command=sh+-c+id' }
+        @{ Request = '/run.aspx?code=CreateObject("Shell.Application")' }
+        @{ Request = '/run.aspx?code=WScript.Shell' }
+        @{ Request = '/run.aspx?command=%2570owershell%252eexe' }
+        @{ Request = '/run.aspx?command=%u0063md%u002eexe' }
+    ) {
+        param($Request)
+        @(
+            $script:header
+            "2026-12-09 10:43:15 192.0.2.2 GET $Request - 80 192.0.2.1 200"
+        ) | Set-Content -LiteralPath $script:logPath -Encoding UTF8
+        $result = Get-TSxIisLogEvidence -Directories @($script:root) -StartTime ([datetime]'2026-12-09T00:00:00Z')
+        $result.Findings.Count | Should -Be 1
+        $result.Issues.Count | Should -Be 0
+    }
+
+    It 'does not flag ordinary shell-related words or longer unrelated filenames' -TestCases @(
+        @{ Request = '/help/powershell.html' }
+        @{ Request = '/shop/shell.aspx' }
+        @{ Request = '/run.aspx?name=mycmd.exe' }
+        @{ Request = '/run.aspx?name=powershell.example' }
+        @{ Request = '/run.aspx?name=wscript.shellfish' }
+    ) {
+        param($Request)
+        Test-TSxShellRequest -Request $Request | Should -BeFalse
+    }
+
     It 'continues scanning when a request contains an invalid Unicode escape' {
         @(
             $script:header
@@ -281,6 +326,70 @@ Describe 'IIS log request detection' {
         $result.Paths | Should -Contain (Join-Path $env:SystemDrive 'inetpub\logs\LogFiles')
         $result.Issues | Should -Match 'Cannot read IIS log configuration'
     }
+
+    It 'reads an active log shared by a writer without changing its contents' {
+        $content = "$($script:header)`r`n2026-12-09 10:43:15 192.0.2.2 GET /cmd.exe - 80 192.0.2.1 200`r`n"
+        [IO.File]::WriteAllText($script:logPath, $content)
+        $writer = [IO.FileStream]::new($script:logPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        try {
+            $result = Get-TSxIisLogEvidence -Directories @($script:root) -StartTime ([datetime]'2026-12-09T00:00:00Z')
+            $result.Findings.Count | Should -Be 1
+            $result.Issues.Count | Should -Be 0
+        } finally { $writer.Dispose() }
+        [IO.File]::ReadAllText($script:logPath) | Should -Be $content
+    }
+
+    It 'reports an exclusive file lock rather than treating the log as clean' {
+        [IO.File]::WriteAllText($script:logPath, 'locked')
+        $writer = [IO.FileStream]::new($script:logPath, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $result = Get-TSxIisLogEvidence -Directories @($script:root) -StartTime (Get-Date).AddDays(-1)
+            $result.Issues | Should -Match 'Cannot read IIS log'
+            $result.FilesScanned | Should -Be 0
+        } finally { $writer.Dispose() }
+    }
+}
+
+Describe 'Pending restart detection' {
+    BeforeEach {
+        Mock Test-Path { $false }
+        Mock Get-ItemProperty { [pscustomobject]@{} }
+    }
+
+    It 'detects Windows Update and servicing restart markers' {
+        Mock Test-Path { $true }
+        $result = Get-TSxPendingReboot
+        $result.Status | Should -Be 'Yes'
+        $result.Reasons.Count | Should -Be 2
+    }
+
+    It 'detects pending file operations' {
+        Mock Get-ItemProperty { [pscustomobject]@{ PendingFileRenameOperations = @('\??\C:\old.dll', '\??\C:\new.dll') } }
+        $result = Get-TSxPendingReboot
+        $result.Status | Should -Be 'Yes'
+        $result.Reasons | Should -Match 'File replacements'
+    }
+
+    It 'returns no when all checks succeeded without markers' {
+        $result = Get-TSxPendingReboot
+        $result.Status | Should -Be 'No'
+        $result.Issues.Count | Should -Be 0
+    }
+
+    It 'reports unknown when checks fail without a known pending restart' {
+        Mock Get-ItemProperty { throw 'Access denied' }
+        $result = Get-TSxPendingReboot
+        $result.Status | Should -Be 'Unknown'
+        $result.Issues | Should -Match 'Access denied'
+    }
+
+    It 'preserves a known pending restart when another check fails' {
+        Mock Test-Path { $true }
+        Mock Get-ItemProperty { throw 'Access denied' }
+        $result = Get-TSxPendingReboot
+        $result.Status | Should -Be 'Yes'
+        $result.Issues | Should -Match 'Access denied'
+    }
 }
 
 Describe 'Color-coded explanatory summary' {
@@ -292,12 +401,13 @@ Describe 'Color-coded explanatory summary' {
             ShellStatus = 'NoDirectChildFoundNotProofOfSafety'; SearchStart = [datetime]'2026-12-01'
             EventLogs = @(); LiveShells = @(); LiveProcessIssue = $null; PlatformIssues = @()
             IisLogs = [pscustomobject]@{ Findings = @(); Issues = @() }
+            PendingReboot = [pscustomobject]@{ Status = 'No'; Reasons = @(); Issues = @() }
             FollowUp = [pscustomobject]@{ SearchStart = $null; EventLogs = @() }
         }
     }
 
     It 'uses the correct color for update and shell status' -TestCases @(
-        @{ Exposure = 'UpdatedOnDiskVerifyRestart'; Shell = 'NoDirectChildFoundNotProofOfSafety'; Color = 'Blue' }
+        @{ Exposure = 'UpdatedOnDiskVerifyRestart'; Shell = 'NoDirectChildFoundNotProofOfSafety'; Color = 'Cyan' }
         @{ Exposure = 'PotentiallyVulnerable'; Shell = 'NoDirectChildFoundNotProofOfSafety'; Color = 'Red' }
         @{ Exposure = 'PotentiallyVulnerable'; Shell = 'SuspiciousDirectChildFound'; Color = 'Red' }
         @{ Exposure = 'UpdatedOnDiskVerifyRestart'; Shell = 'SuspiciousDirectChildFound'; Color = 'Red' }
@@ -352,6 +462,15 @@ Describe 'Color-coded explanatory summary' {
         $text | Should -Match 'does not confirm the command executed'
         $text | Should -Match 'C:\\logs\\test.log'
     }
+
+    It 'explains a pending restart without claiming compromise' {
+        $script:report.PendingReboot = [pscustomobject]@{ Status = 'Yes'; Reasons = @('Windows Update requires a restart'); Issues = @() }
+        Write-TSxNemesIISSummary -Report $script:report
+        $text = $script:messages.Text -join "`n"
+        $text | Should -Match 'A restart is pending'
+        $text | Should -Match 'Windows Update requires a restart'
+        $text | Should -Match 'not proof of an attack'
+    }
 }
 
 Describe 'Local and remote execution and CSV output' {
@@ -385,6 +504,7 @@ Describe 'Local and remote execution and CSV output' {
     It 'writes readable CSV rows for file, IIS evidence and errors without JSON' {
         $report = New-TSxRemoteFailureReport -Server 'BAD' -StartTime ([datetime]'2026-12-01') -Message 'Access denied'
         $report.SystemWebFiles = @([pscustomobject]@{ Path = 'C:\file.dll'; Version = '4.8.0.0'; FixedVersion = '4.8.9366.0'; Status = 'BelowFixedVersion' })
+        $report.PendingReboot = [pscustomobject]@{ Status = 'Yes'; Reasons = @('Windows Update requires a restart'); Issues = @() }
         $report.IisLogs.Findings = @([pscustomobject]@{
             TimeUtc = [datetime]'2026-12-09T10:43:15Z'; ClientIP = '192.0.2.1'; HttpStatus = '200'
             Path = 'C:\iis.log'; LineNumber = 2; RawLine = '=dangerous,entry'
@@ -402,6 +522,8 @@ Describe 'Local and remote execution and CSV output' {
         $rows = @(Import-Csv -LiteralPath $path -UseCulture)
         $rows[0].Server | Should -Be 'BAD'
         $rows[0].Result | Should -Be 'INVESTIGATE'
+        $rows[0].PendingReboot | Should -Be 'Yes'
+        ($rows | Where-Object Type -eq 'Pending restart').Details | Should -Be 'Windows Update requires a restart'
         ($rows | Where-Object Type -eq 'System.Web file').Item | Should -Be 'C:\file.dll'
         $request = $rows | Where-Object Type -eq 'Suspicious IIS request'
         $request.Item | Should -Match 'HTTP: 200'

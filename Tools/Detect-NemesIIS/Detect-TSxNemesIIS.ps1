@@ -186,14 +186,53 @@ function Get-TSxLiveShells {
     }
 }
 
+function Open-TSxReadOnlyTextFile {
+    param([string]$Path)
+
+    $stream = [System.IO.FileStream]::new(
+        $Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+        [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    try { return [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8, $true) }
+    catch { $stream.Dispose(); throw }
+}
+
+function Get-TSxPendingReboot {
+    $reasons = [System.Collections.Generic.List[string]]::new()
+    $issues = [System.Collections.Generic.List[string]]::new()
+    foreach ($check in @(
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'; Reason = 'Windows component servicing requires a restart' }
+        @{ Path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired'; Reason = 'Windows Update requires a restart' }
+    )) {
+        try {
+            if (Test-Path -LiteralPath $check.Path -ErrorAction Stop) { $reasons.Add($check.Reason) }
+        } catch { $issues.Add("Cannot check $($check.Path): $($_.Exception.Message)") }
+    }
+    $path = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+    try {
+        $properties = Get-ItemProperty -LiteralPath $path -ErrorAction Stop
+        foreach ($name in @('PendingFileRenameOperations', 'PendingFileRenameOperations2')) {
+            $property = $properties.PSObject.Properties[$name]
+            if ($property -and @($property.Value | Where-Object { $_ }).Count -gt 0) {
+                $reasons.Add("File replacements or deletions are waiting for a restart ($name)")
+            }
+        }
+    } catch { $issues.Add("Cannot check ${path}: $($_.Exception.Message)") }
+    [pscustomobject]@{
+        Status = if ($reasons.Count -gt 0) { 'Yes' } elseif ($issues.Count -gt 0) { 'Unknown' } else { 'No' }
+        Reasons = @($reasons.ToArray()); Issues = @($issues.ToArray())
+    }
+}
+
 function Get-TSxIisLogDirectories {
     param([string]$ConfigPath = (Join-Path $env:windir 'System32\inetsrv\config\applicationHost.config'))
 
     $paths = [System.Collections.Generic.List[string]]::new()
     $issues = [System.Collections.Generic.List[string]]::new()
     $paths.Add([Environment]::ExpandEnvironmentVariables('%SystemDrive%\inetpub\logs\LogFiles'))
+    $reader = $null
     try {
-        [xml]$config = Get-Content -LiteralPath $ConfigPath -Raw -ErrorAction Stop
+        $reader = Open-TSxReadOnlyTextFile -Path $ConfigPath
+        [xml]$config = $reader.ReadToEnd()
         foreach ($node in $config.SelectNodes('/configuration/system.applicationHost/sites/siteDefaults/logFile | /configuration/system.applicationHost/sites/site/logFile | /configuration/system.applicationHost/log/centralW3CLogFile')) {
             $directory = $node.GetAttribute('directory')
             if ($directory) { $paths.Add([Environment]::ExpandEnvironmentVariables($directory)) }
@@ -202,6 +241,7 @@ function Get-TSxIisLogDirectories {
             }
         }
     } catch { $issues.Add("Cannot read IIS log configuration ${ConfigPath}: $($_.Exception.Message)") }
+    finally { if ($reader) { $reader.Dispose() } }
     [pscustomobject]@{ Paths = @($paths | Select-Object -Unique); Issues = @($issues.ToArray()) }
 }
 
@@ -219,6 +259,15 @@ function Test-TSxShellRequest {
         })
     }
     $decoded = $decoded.Normalize([System.Text.NormalizationForm]::FormKC)
+    if ($decoded -match '(?i)(?<![\w-])(?:powershell|pwsh|cmd|wsh|wscript|cscript|bash|sh|whoami|mshta|rundll32|regsvr32)\.exe(?![\w])') {
+        return $true
+    }
+    if ($decoded -match '(?i)(?<![\w-])(?:cmd\s*/[ck]\b|(?:powershell|pwsh)\s+-(?:c(?:ommand)?|e(?:nc(?:odedcommand)?)?|nop(?:rofile)?|w(?:indowstyle)?|executionpolicy|file)\b|(?:wsh|wscript|cscript)\s+(?://[a-z]|[^\s]*\.(?:vbs|vbe|js|jse|wsf|wsh)\b)|(?:whoami|bash|sh)\s+(?:/|-)\w)') {
+        return $true
+    }
+    if ($decoded -match '(?i)(?<![\w])(?:wscript\s*\.\s*shell|shell\s*\.\s*application)(?![\w])') {
+        return $true
+    }
     return ($decoded -match '(?i)(wscript\s*\.\s*shell|system\s*\.\s*diagnostics\s*\.\s*process|processstartinfo)' -and
         $decoded -match '(?i)(\.\s*(exec|run|start)\s*\(|\bprocess\s*::\s*start\s*\()')
 }
@@ -247,7 +296,7 @@ function Get-TSxIisLogEvidence {
             $missingFieldsReported = $false
             $invalidRowReported = $false
             try {
-                $reader = [System.IO.StreamReader]::new($file.FullName, [System.Text.Encoding]::UTF8, $true)
+                $reader = Open-TSxReadOnlyTextFile -Path $file.FullName
                 $filesScanned++
                 while ($null -ne ($line = $reader.ReadLine())) {
                     $lineNumber++
@@ -307,7 +356,7 @@ function Write-TSxNemesIISSummary {
     $shellFound = $Report.ShellStatus -eq 'SuspiciousDirectChildFound'
     $requestFound = $Report.IisLogs.Findings.Count -gt 0
     $updated = $Report.ExposureStatus -eq 'UpdatedOnDiskVerifyRestart'
-    $color = if ($updated -and -not $requestFound -and $Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'Blue' } else { 'Red' }
+    $color = if ($updated -and -not $requestFound -and $Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'Cyan' } else { 'Red' }
 
     Write-Host ''
     Write-Host '============================================================' -ForegroundColor $color
@@ -335,6 +384,17 @@ function Write-TSxNemesIISSummary {
     }
 
     Write-Host ''
+    switch ($Report.PendingReboot.Status) {
+        'Yes' {
+            Write-Host 'RESTART: A restart is pending. Arrange a server restart with the responsible team.' -ForegroundColor Yellow
+            foreach ($reason in $Report.PendingReboot.Reasons) { Write-Host "  $reason" }
+        }
+        'No' { Write-Host 'RESTART: No pending restart was detected in the checked Windows settings.' }
+        default { Write-Host 'RESTART: The pending restart status could not be determined.' -ForegroundColor Yellow }
+    }
+    foreach ($issue in $Report.PendingReboot.Issues) { Write-Host "  Restart check warning: $issue" }
+    Write-Host 'A pending restart is not proof of an attack. No pending restart does not prove IIS loaded the updated files.'
+    Write-Host ''
     if ($shellFound) {
         Write-Host 'PROCESS: An executable started directly by IIS was found.' -ForegroundColor $color
         Write-Host 'This may be normal activity or a security incident. Contact your security team immediately.'
@@ -361,7 +421,7 @@ function Write-TSxNemesIISSummary {
 
     if ($requestFound) {
         Write-Host ''
-        Write-Host 'IIS LOG: A request containing code to start a process was found.' -ForegroundColor Red
+        Write-Host 'IIS LOG: A request referencing a shell, command tool, or process-start code was found.' -ForegroundColor Red
         Write-Host 'This is a possible attack. The request and HTTP status alone do not prove that the command ran.'
         Write-Host 'Contact your security team immediately and investigate the server and related logs.'
         foreach ($finding in $Report.IisLogs.Findings) {
@@ -474,6 +534,7 @@ try { $live = @(Get-TSxLiveShells) } catch { $liveIssue = $_.Exception.Message }
 $iisLogConfig = Get-TSxIisLogDirectories
 $iisLogs = Get-TSxIisLogEvidence -Directories $iisLogConfig.Paths -StartTime $Since
 $iisLogs.Issues = @($iisLogConfig.Issues) + @($iisLogs.Issues)
+$pendingReboot = Get-TSxPendingReboot
 $findingCount = @($eventLogs | ForEach-Object { $_.Findings }).Count + $live.Count
 $followUpStart = (Get-Date).AddHours(-24)
 $followUpLogs = @()
@@ -500,6 +561,7 @@ $report = [pscustomobject]@{
     LiveShells = $live
     LiveProcessIssue = $liveIssue
     IisLogs = $iisLogs
+    PendingReboot = $pendingReboot
     FollowUp = [pscustomobject]@{
         Status = if ($findingCount -gt 0 -or $iisLogs.Findings.Count -gt 0) { 'Checked' } else { 'NotRunNoShellFinding' }
         SearchStart = if ($findingCount -gt 0 -or $iisLogs.Findings.Count -gt 0) { $followUpStart } else { $null }
@@ -518,6 +580,7 @@ function New-TSxRemoteFailureReport {
         SystemWebFiles = @(); PlatformIssues = @("Remote check failed: $Message")
         SearchStart = $StartTime; ShellStatus = 'Unknown'; EventLogs = @()
         LiveShells = @(); LiveProcessIssue = $null
+        PendingReboot = [pscustomobject]@{ Status = 'Unknown'; Reasons = @(); Issues = @('Remote restart status was not checked.') }
         IisLogs = [pscustomobject]@{ Directories = @(); FilesScanned = 0; Issues = @('Remote IIS logs were not checked.'); Findings = @() }
         FollowUp = [pscustomobject]@{ Status = 'NotRun'; SearchStart = $null; EventLogs = @() }
     }
@@ -579,12 +642,19 @@ function Export-TSxReports {
                   elseif ($report.ExposureStatus -eq 'PotentiallyVulnerable') { 'Install the security update and restart.' }
                   elseif ($result -eq 'UPDATED ON DISK') { 'Verify restart and review logging gaps.' }
                   else { 'Investigate why the check could not determine the status.' }
+        if ($report.PendingReboot.Status -eq 'Yes') { $action += ' Arrange the pending server restart.' }
 
         $evidence = [System.Collections.Generic.List[object]]::new()
         $evidence.Add([pscustomobject]@{
             Type = 'Summary'; Time = $report.CheckedAt; Item = $report.CVE; Source = ''
             Details = "OS build: $($report.OSBuild); IIS service installed: $($report.IISServiceInstalled); search start: $($report.SearchStart); follow-up: $($report.FollowUp.Status); follow-up start: $($report.FollowUp.SearchStart)"
         })
+        foreach ($reason in $report.PendingReboot.Reasons) {
+            $evidence.Add([pscustomobject]@{ Type = 'Pending restart'; Time = ''; Item = ''; Source = 'Windows registry'; Details = $reason })
+        }
+        foreach ($issue in $report.PendingReboot.Issues) {
+            $evidence.Add([pscustomobject]@{ Type = 'Warning'; Time = ''; Item = 'Pending restart'; Source = 'Windows registry'; Details = $issue })
+        }
         foreach ($file in $report.SystemWebFiles) {
             $evidence.Add([pscustomobject]@{ Type = 'System.Web file'; Time = ''; Item = $file.Path; Source = 'Disk'; Details = "Version: $($file.Version); fixed version: $($file.FixedVersion); status: $($file.Status)" })
         }
@@ -628,6 +698,7 @@ function Export-TSxReports {
                 $length = [Math]::Min(30000, $details.Length - $offset)
                 $rows.Add([pscustomobject]@{
                     Server = ConvertTo-TSxExcelText ([string]$report.ComputerName); Result = $result; Update = $update; Shell = $shell
+                    PendingReboot = $report.PendingReboot.Status
                     Type = if ($parts -gt 1) { "$($entry.Type) (part $($part + 1) of $parts)" } else { $entry.Type }
                     Time = $entry.Time; Item = ConvertTo-TSxExcelText ([string]$entry.Item); Source = ConvertTo-TSxExcelText ([string]$entry.Source)
                     Details = ConvertTo-TSxExcelText ($details.Substring($offset, $length)); Action = $action

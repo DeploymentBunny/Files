@@ -27,10 +27,16 @@ In interactive mode, an English summary is shown in the console; no report objec
 
 | Color | Meaning |
 |---|---|
-| Blue | Files on disk are updated and no direct IIS child executable or suspicious request was found. |
+| Cyan | Files on disk are updated and no direct IIS child executable or suspicious request was found. |
 | Red | Files are older than the security update, a direct IIS child executable or suspicious request was found, or the update status cannot be determined. |
 
-Blue does not prove that the server is clean or that IIS is using the updated files. Check the restart and any warnings about missing logs. A shell finding may be legitimate and needs investigation. When a shell or suspicious request is found, the summary also shows local accounts and scheduled tasks created in the last 24 hours.
+Cyan does not prove that the server is clean or that IIS is using the updated files. Check the restart and any warnings about missing logs. A shell finding may be legitimate and needs investigation. When a shell or suspicious request is found, the summary also shows local accounts and scheduled tasks created in the last 24 hours.
+
+## Pending restart and active log files
+
+The text summary and CSV report show pending restart status as `Yes`, `No`, or `Unknown`. The check reads Windows Update and component servicing restart markers and pending file rename operations. Reasons and read errors are included. These markers do not cover every product-specific restart requirement. A pending restart does not prove an attack, and no marker does not prove IIS has loaded the updated files.
+
+IIS configuration and log files are opened read-only with read/write/delete sharing, allowing access while a compatible writer is using them. The script does not modify the files or stop the writer. A process that denies read sharing, an exclusive lock, or insufficient permissions can still prevent access; those failures are reported. Files being written may change during the scan, so this is not a consistent forensic snapshot.
 
 ## Exposure assessment
 
@@ -45,6 +51,8 @@ The version table reflects available information on 9 December 2026 and must be 
 The script looks for any executable started directly by `w3wp.exe`, in Security event 4688, Sysmon event 1, and currently running processes. Review event times, parent, user, command line and record IDs with other telemetry. Such processes can be legitimate, including ASP.NET compiler processes, and do not by themselves prove exploitation or link it to NemesIIS.
 
 It also scans accessible IIS W3C log files in the default and configured log directories for request URLs containing recognizable process-start code. It reads the configured `#Fields` for each log and applies `-Since` to the UTC event time. The report includes the source address, HTTP status, file and line; the CSV also contains the original log entry. An HTTP 200 response means the request received a successful HTTP response, **not** that the command definitely ran. Treat the request as an incident indicator and corroborate execution using process, EDR and application evidence.
+
+URI paths and queries are also checked for references to `powershell.exe`, `pwsh.exe`, `cmd.exe`, `wsh.exe`, `wscript.exe`, `cscript.exe`, `whoami.exe`, `bash.exe`, `sh.exe`, `mshta.exe`, `rundll32.exe`, and `regsvr32.exe`. Common command forms without `.exe`, such as `cmd /c`, `powershell -Command`, and script-host calls with script filenames, are checked too, along with `WScript.Shell` and `Shell.Application`. Matching is case-insensitive, with two URL-decoding passes, `%u` decoding and Unicode normalization. These deliberately broad indicators can include legitimate downloads or documentation requests: they trigger red investigation results, not a claim that a shell ran. They cannot detect every obfuscated or unknown invocation.
 
 Only recognizable patterns in locally available, uncompressed W3C logs are checked. Disabled logging, missing URI fields, non-W3C formats, deleted or archived logs, HTTPERR logs, upstream proxy or WAF logs, encoded or different payloads and in-memory execution can be missed. Configured directories and read errors are reported. A missing finding is not evidence that an attack did not occur.
 
