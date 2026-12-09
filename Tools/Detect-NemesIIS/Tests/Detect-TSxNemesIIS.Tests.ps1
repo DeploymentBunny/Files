@@ -10,7 +10,10 @@
     $source = Get-Content -LiteralPath $scriptPath -Raw
     $start = $source.IndexOf('$issues = [System.Collections.Generic.List[string]]::new()', $source.IndexOf("Run this script as administrator"))
     if ($start -lt 0) { throw 'Cannot locate the assessment entry point.' }
-    $script:assessment = [scriptblock]::Create('param([datetime]$Since)' + "`n" + $source.Substring($start))
+    $localFunction = $definitions | Where-Object Name -eq 'Invoke-TSxLocalAssessment'
+    $length = $localFunction.Body.Extent.EndOffset - 1 - $start
+    $script:assessment = [scriptblock]::Create('param([datetime]$Since)' + "`n" + $source.Substring($start, $length))
+    $script:sourcePath = $scriptPath
 
     function New-TestProcessEvent {
         param([string]$Data, [int]$RecordId = 42, [int]$Id = 1)
@@ -157,7 +160,52 @@ Describe 'Live process evidence' {
                     ComputerName = 'SERVER01'; ExposureStatus = 'UpdatedOnDiskVerifyRestart'
                     ShellStatus = 'NoDirectChildFoundNotProofOfSafety'; SearchStart = [datetime]'2026-12-01'
                     EventLogs = @(); LiveShells = @(); LiveProcessIssue = $null
+                    PlatformIssues = @()
                     FollowUp = [pscustomobject]@{ SearchStart = $null; EventLogs = @() }
+                }
+
+                Describe 'Local and remote execution and CSV output' {
+                    It 'runs locally when no computer name is given' {
+                        Mock Invoke-TSxLocalAssessment { [pscustomobject]@{ ComputerName = 'LOCAL' } }
+                        Mock Invoke-Command { throw 'Remote execution must not be used.' }
+                        $result = @(Get-TSxReports -Since (Get-Date) -ScriptPath $script:sourcePath)
+                        $result.Count | Should -Be 1
+                        $result[0].ComputerName | Should -Be 'LOCAL'
+                        Should -Invoke Invoke-TSxLocalAssessment -Times 1 -Exactly
+                        Should -Invoke Invoke-Command -Times 0 -Exactly
+                    }
+
+                    It 'continues across remote failures and preserves an unknown report for each failed server' {
+                        Mock Invoke-Command {
+                            if ($ComputerName -eq 'BAD') { throw 'Access denied' }
+                            if ($ComputerName -eq 'EMPTY') { return }
+                            [pscustomobject]@{ ComputerName = $ComputerName; ExposureStatus = 'UpdatedOnDiskVerifyRestart' }
+                        }
+                        $results = @(Get-TSxReports -ComputerName @('GOOD', 'BAD', 'EMPTY') -Since (Get-Date) -ScriptPath $script:sourcePath)
+                        $results.Count | Should -Be 3
+                        $results[0].ComputerName | Should -Be 'GOOD'
+                        $results[1].ComputerName | Should -Be 'BAD'
+                        $results[1].ExposureStatus | Should -Be 'Unknown'
+                        $results[1].ShellStatus | Should -Be 'Unknown'
+                        $results[1].PlatformIssues | Should -Match 'Access denied'
+                        $results[2].ComputerName | Should -Be 'EMPTY'
+                        $results[2].PlatformIssues | Should -Match '0 reports'
+                    }
+
+                    It 'writes one CSV row per server including the entire nested report' {
+                        $report = New-TSxRemoteFailureReport -Server 'BAD' -StartTime ([datetime]'2026-12-01') -Message 'Access denied'
+                        $report.SystemWebFiles = @([pscustomobject]@{ Path = 'C:\file.dll'; Version = '4.8.0.0' })
+                        $report.FollowUp.EventLogs = @([pscustomobject]@{ Findings = @([pscustomobject]@{ Name = 'test,task' }) })
+                        $path = Join-Path $TestDrive 'report.csv'
+                        Export-TSxReports -Reports @($report, $report) -Path $path
+                        $rows = @(Import-Csv -LiteralPath $path)
+                        $rows.Count | Should -Be 2
+                        $rows[0].ComputerName | Should -Be 'BAD'
+                        $details = $rows[0].ReportJson | ConvertFrom-Json
+                        $details.SystemWebFiles[0].Path | Should -Be 'C:\file.dll'
+                        $details.FollowUp.EventLogs[0].Findings[0].Name | Should -Be 'test,task'
+                        $details.PlatformIssues[0] | Should -Match 'Access denied'
+                    }
                 }
             }
 

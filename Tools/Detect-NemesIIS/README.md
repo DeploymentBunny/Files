@@ -1,17 +1,27 @@
 # Detect-TSxNemesIIS
 
-Read-only local triage for CVE-2026-142748 (NemesIIS), affecting IIS with ASP.NET **Framework**. Run in elevated 64-bit Windows PowerShell 5.1 on each server:
+Read-only triage for CVE-2026-142748 (NemesIIS), affecting IIS with ASP.NET **Framework**. Run from 64-bit Windows PowerShell 5.1:
 
 ```powershell
-.\Detect-TSxNemesIIS.ps1 -Since (Get-Date).AddDays(-90) |
-    ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 .\nemesiis-report.json
+# Check the local server.
+.\Detect-TSxNemesIIS.ps1
+
+# Check several remote servers using PowerShell Remoting.
+.\Detect-TSxNemesIIS.ps1 -ComputerName SERVER01,SERVER02
+
+# Save a CSV report for the local server or remote servers.
+.\Detect-TSxNemesIIS.ps1 -ComputerName SERVER01,SERVER02 -CsvOutput
 ```
 
-The script emits one PowerShell object. By default it searches the past 30 days. It does not send requests to IIS or modify the server. Reports can contain sensitive process command lines and user names; protect them accordingly.
+Without `-ComputerName`, the local server is checked. Remote checks require PowerShell Remoting/WinRM and administrator access on each target; run elevated for a local check. A failed remote connection is included as an unknown result rather than omitted. Results are collected one server at a time.
+
+By default, the script shows a color-coded summary and emits one PowerShell object per server. `-Since (Get-Date).AddDays(-90)` changes the shell-event search period from its default of 30 days. With `-CsvOutput`, no interactive summary or report objects are emitted: the script writes `Detect-TSxNemesIIS.csv` beside the script, replacing an existing file of that name. Each server gets one row, with the complete detailed report in the `ReportJson` column. The script directory must be writable.
+
+It does not send requests to IIS or modify the target server. Reports can contain sensitive process command lines and user names; protect them accordingly.
 
 ## Color-coded summary
 
-An English summary is shown in the console. The detailed report remains a PowerShell object that can be passed through the pipeline.
+In interactive mode, an English summary is shown in the console. The detailed report remains a PowerShell object that can be passed through the pipeline.
 
 | Color | Meaning |
 |---|---|
