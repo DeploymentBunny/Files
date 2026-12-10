@@ -12,6 +12,12 @@ BeforeAll {
     }, $true)
     if ($null -eq $definition) { throw 'Get-TSxPersistenceEvidence was not found in the standalone script.' }
     . ([scriptblock]::Create($definition.Extent.Text))
+    $progressDefinition = $ast.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Write-TSxProgress'
+    }, $true)
+    if ($null -eq $progressDefinition) { throw 'Write-TSxProgress was not found in the standalone script.' }
+    . ([scriptblock]::Create($progressDefinition.Extent.Text))
     $script:oldWindir = $env:windir
     $script:fixture = Join-Path $TestDrive 'PersistenceFixture'
     $script:windir = Join-Path $script:fixture 'Windows'
@@ -108,7 +114,6 @@ Describe 'Persistence evidence' {
         $web.Count | Should -Be 1
         $web[0].Item | Should -Be $recent
         $web[0].Details | Should -Match 'legitimate'
-        ($result.Issues -join "`n") | Should -Match 'does not prove'
     }
 
     It 'reports inaccessible and incomplete log history and malformed service events' {

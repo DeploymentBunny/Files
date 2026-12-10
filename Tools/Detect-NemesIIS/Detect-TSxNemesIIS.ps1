@@ -5,20 +5,17 @@
     Read-only triage for CVE-2026-142748. File versions describe the
     installed update, not necessarily what running workers have loaded.
     Process events are indicators, not proof of compromise or its absence.
-.PARAMETER Since
-    Start of historical process, request and persistence checks, in local time.
-    Defaults to 30 days ago. Account/task follow-up always covers 24 hours.
+    Each invocation writes a complete log and CSV next to the script when output is writable.
+    Historical checks start at 1 December 2026 00:00 local time.
 .PARAMETER ComputerName
     One or more remote Windows servers. When omitted, the local computer is checked.
 .PARAMETER CsvOutput
-    Save the detailed report as a CSV file next to the script instead of displaying the summary.
+    Suppress the text summary; the CSV report is saved on every invocation.
 .EXAMPLE
     .\Detect-TSxNemesIIS.ps1 -ComputerName SERVER01,SERVER02 -CsvOutput
 #>
 [CmdletBinding()]
 param(
-    [ValidateScript({ $_ -le (Get-Date) })]
-    [datetime]$Since = (Get-Date).AddDays(-30),
     [ValidateNotNullOrEmpty()]
     [string[]]$ComputerName,
     [switch]$CsvOutput,
@@ -27,6 +24,14 @@ param(
 )
 
 Set-StrictMode -Version Latest
+$Since = [datetime]'2026-12-01'
+
+function Write-TSxProgress {
+    param([int]$Id, [string]$Activity, [string]$Status, [int]$PercentComplete = -1, [switch]$Completed)
+
+    if (-not $Completed) { Write-Host "${Activity}: $Status" }
+    Write-Progress @PSBoundParameters
+}
 
 function Get-TSxFixedSystemWebVersion {
     param([int]$Build, [version]$Version)
@@ -54,6 +59,67 @@ function Get-TSxFixedSystemWebVersion {
     return $null
 }
 
+function Get-TSxIisPlatform {
+    param([AllowNull()][object]$ServiceInstalled)
+
+    $version = $null
+    $versionStatus = if ($null -eq $ServiceInstalled) { 'Unknown' } elseif ($ServiceInstalled) { 'Unknown' } else { 'NotInstalled' }
+    $serviceStatus = if ($null -eq $ServiceInstalled) { 'Unknown' } elseif ($ServiceInstalled) { 'Unknown' } else { 'NotInstalled' }
+    $legacy = $null
+    $issues = [System.Collections.Generic.List[string]]::new()
+    if ($ServiceInstalled) {
+        try {
+            $registration = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\InetStp' -ErrorAction Stop
+            $majorProperty = $registration.PSObject.Properties['MajorVersion']
+            $minorProperty = $registration.PSObject.Properties['MinorVersion']
+            $major = 0
+            $minor = 0
+            if (-not $majorProperty -or -not $minorProperty -or
+                -not [int]::TryParse([string]$majorProperty.Value, [ref]$major) -or
+                -not [int]::TryParse([string]$minorProperty.Value, [ref]$minor) -or
+                $major -lt 1 -or $minor -lt 0) {
+                throw 'MajorVersion or MinorVersion is missing or invalid.'
+            }
+            $version = "${major}.${minor}"
+            $versionStatus = 'Known'
+            $legacy = [version]$version -le [version]'8.5'
+        }
+        catch { $issues.Add("Cannot determine IIS version: $($_.Exception.Message)") }
+        try {
+            $serviceStatus = [string](Get-Service -Name 'W3SVC' -ErrorAction Stop).Status
+            if ([string]::IsNullOrWhiteSpace($serviceStatus)) { throw 'Service status is empty.' }
+        }
+        catch {
+            $serviceStatus = 'Unknown'
+            $issues.Add("Cannot determine IIS service status: $($_.Exception.Message)")
+        }
+    }
+    [pscustomobject]@{ Version = $version; VersionStatus = $versionStatus; ServiceStatus = $serviceStatus; Legacy = $legacy; Issues = @($issues.ToArray()) }
+}
+
+function Get-TSxAspNetFeatures {
+    $features = [System.Collections.Generic.List[object]]::new()
+    $issues = [System.Collections.Generic.List[string]]::new()
+    $found = @()
+    try { $found = @(Get-WindowsOptionalFeature -Online -FeatureName 'IIS-ASPNET*' -ErrorAction Stop) }
+    catch { $issues.Add("Cannot query ASP.NET Framework IIS features: $($_.Exception.Message)") }
+    foreach ($name in @('IIS-ASPNET', 'IIS-ASPNET45')) {
+        $matches = @($found | Where-Object { $_.PSObject.Properties['FeatureName'] -and $_.FeatureName -eq $name })
+        $state = if ($matches.Count -eq 1 -and $matches[0].PSObject.Properties['State']) { [string]$matches[0].State } else { 'Unknown' }
+        if ($state -notin @('Enabled', 'Disabled', 'DisabledWithPayloadRemoved')) {
+            if ($issues.Count -eq 0 -or $found.Count -gt 0) {
+                $issues.Add("ASP.NET Framework IIS feature ${name} has an unavailable or pending state: $state.")
+            }
+            $state = 'Unknown'
+        }
+        $features.Add([pscustomobject]@{ Name = $name; State = $state })
+    }
+    $status = if (@($features | Where-Object State -eq 'Enabled').Count -gt 0) { 'Enabled' }
+    elseif (@($features | Where-Object State -eq 'Unknown').Count -gt 0) { 'Unknown' }
+    else { 'Disabled' }
+    [pscustomobject]@{ Status = $status; Features = @($features.ToArray()); Issues = @($issues.ToArray()) }
+}
+
 function Get-TSxWebFileAssessment {
     param([string]$Path, [int]$Build)
 
@@ -78,7 +144,7 @@ function Convert-TSxProcessEvent {
     }
     if ($LogName -eq 'Security') {
         $parent = $data['ParentProcessName']
-        if (-not $parent) { $parent = $data['ProcessName'] }
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq '-') { $parent = $data['ProcessName'] }
         $image = $data['NewProcessName']
         $command = $data['CommandLine']
         $user = if ($data['SubjectDomainName']) { "$($data['SubjectDomainName'])\$($data['SubjectUserName'])" } else { $data['SubjectUserName'] }
@@ -89,7 +155,15 @@ function Convert-TSxProcessEvent {
         $command = $data['CommandLine']
         $user = $data['User']
     }
-    if (-not $parent -or -not $image) { throw "Event $($Event.RecordId) is missing process or parent image." }
+    $missing = @(
+        if ([string]::IsNullOrWhiteSpace($image) -or $image -eq '-') {
+            if ($LogName -eq 'Security') { 'NewProcessName' } else { 'Image' }
+        }
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq '-') {
+            if ($LogName -eq 'Security') { 'ParentProcessName/ProcessName' } else { 'ParentImage' }
+        }
+    )
+    if ($missing.Count -gt 0) { throw "Event $($Event.RecordId) is missing or has an empty value for: $($missing -join ', ')." }
     if (-not $IncludeAll -and ([System.IO.Path]::GetFileName($parent) -notmatch '^w3wp\.exe$' -or
         [System.IO.Path]::GetFileName($image) -notmatch '\.exe$')) {
         return
@@ -173,10 +247,13 @@ function Get-TSxAuditEvents {
     $oldest = $null
     $enabled = $null
     $count = 0
+    $availability = 'Unknown'
     $processRows = [System.Collections.Generic.List[object]]::new()
-    Write-Progress -Id 1 -Activity 'Checking Windows event logs' -Status "Reading $LogName, event ID $EventId"
+    $eventParseIssues = [System.Collections.Generic.List[string]]::new()
+    Write-TSxProgress -Id 1 -Activity 'Checking Windows event logs' -Status "Reading $LogName, event ID $EventId"
     try {
         $log = Get-WinEvent -ListLog $LogName -ErrorAction Stop
+        $availability = 'Available'
         $enabled = $log.IsEnabled
         if (-not $enabled) { $issues.Add('Log is disabled; historical coverage is not assured.') }
         if ($log.RecordCount -gt 0) {
@@ -191,7 +268,7 @@ function Get-TSxAuditEvents {
             ForEach-Object {
                 $count++
                 if ($count % 5000 -eq 0) {
-                    Write-Progress -Id 1 -Activity 'Checking Windows event logs' -Status "Reading $LogName, event ID $EventId - $count events examined"
+                    Write-TSxProgress -Id 1 -Activity 'Checking Windows event logs' -Status "Reading $LogName, event ID $EventId - $count events examined"
                 }
                 $event = $_
                 try {
@@ -206,7 +283,7 @@ function Get-TSxAuditEvents {
                         else { $findings.Add($finding) }
                     }
                 }
-                catch { $issues.Add("Could not interpret event $($event.RecordId): $($_.Exception.Message)") }
+                catch { $eventParseIssues.Add("Could not interpret event $($event.RecordId): $($_.Exception.Message)") }
             }
         }
         catch {
@@ -214,11 +291,20 @@ function Get-TSxAuditEvents {
                 $issues.Add("Event query failed: $($_.Exception.Message)")
             }
         }
-        if ($count -eq 0) { $issues.Add("No event $EventId records found; auditing or retention may be insufficient.") }
+        if ($count -eq 0 -and $Kind -eq 'Shell') { $issues.Add("No event $EventId records found; auditing or retention may be insufficient.") }
+        if ($eventParseIssues.Count -gt 0) {
+            $issues.Add("Could not interpret $($eventParseIssues.Count) event(s); see detailed results for record IDs and errors.")
+        }
         if ($oldest -and $oldest -gt $StartTime) { $issues.Add('The oldest retained event is newer than the requested start time.') }
     }
     catch {
-        $issues.Add("Cannot read log: $($_.Exception.Message)")
+        if ($availability -eq 'Unknown' -and $LogName -eq 'Microsoft-Windows-Sysmon/Operational' -and
+            $_.FullyQualifiedErrorId -match '^NoMatchingLogsFound,') {
+            $availability = 'NotPresent'
+        }
+        else {
+            $issues.Add("Cannot read log: $($_.Exception.Message)")
+        }
     }
     if ($Kind -eq 'Shell') {
         try {
@@ -227,12 +313,11 @@ function Get-TSxAuditEvents {
         if (@($processRows | Where-Object { -not $_.ProcessId -or -not $_.ParentProcessId }).Count -gt 0) {
             $issues.Add('Some process records lack IDs; only direct IIS children can be identified in those records.')
         }
-        $issues.Add('Process ancestry before the search window or absent from retained events is unknown. Security PID links are best-effort, not Sysmon GUID proof.')
     }
-    Write-Progress -Id 1 -Activity 'Checking Windows event logs' -Completed
+    Write-TSxProgress -Id 1 -Activity 'Checking Windows event logs' -Completed
     [pscustomobject]@{
-        Log = $LogName; EventId = $EventId; Kind = $Kind; Enabled = $enabled; OldestRetainedEvent = $oldest
-        EventsExamined = $count; Issues = @($issues.ToArray()); Findings = @($findings.ToArray())
+        Log = $LogName; EventId = $EventId; Kind = $Kind; Availability = $availability; Enabled = $enabled; OldestRetainedEvent = $oldest
+        EventsExamined = $count; Issues = @($issues.ToArray()); EventParseIssues = @($eventParseIssues.ToArray()); Findings = @($findings.ToArray())
     }
 }
 
@@ -359,8 +444,9 @@ function Get-TSxLoadedSystemWeb {
     $files = [System.Collections.Generic.List[object]]::new()
     $issues = [System.Collections.Generic.List[string]]::new()
     $workers = @()
+    $status = 'Checked'
     try { $workers = @(Get-Process -ErrorAction Stop | Where-Object ProcessName -eq 'w3wp') }
-    catch { $issues.Add("Cannot enumerate IIS workers: $($_.Exception.Message)") }
+    catch { $status = 'Unknown'; $issues.Add("Cannot enumerate IIS workers: $($_.Exception.Message)") }
     foreach ($worker in $workers) {
         try {
             $modules = @($worker.Modules)
@@ -384,9 +470,8 @@ function Get-TSxLoadedSystemWeb {
         } catch { $issues.Add("Cannot inspect IIS worker $($worker.Id) modules (including possible cross-bitness restrictions): $($_.Exception.Message)") }
         finally { $worker.Dispose() }
     }
-    if ($workers.Count -eq 0) { $issues.Add('No running IIS workers; loaded ASP.NET versions could not be checked.') }
-    $issues.Add('Only visible mapped System.Web modules and their PE version resources are checked. Hidden/manual mappings, modified code and unobservable CLR assemblies cannot be excluded.')
-    [pscustomobject]@{ WorkersExamined = $workers.Count; Files = @($files.ToArray()); Issues = @($issues.ToArray()) }
+    if ($workers.Count -eq 0 -and $status -eq 'Checked') { $status = 'NoRunningWorkers' }
+    [pscustomobject]@{ Status = $status; WorkersExamined = $workers.Count; Files = @($files.ToArray()); Issues = @($issues.ToArray()) }
 }
 
 function Get-TSxHttpErrEvidence {
@@ -406,9 +491,10 @@ function Get-TSxHttpErrEvidence {
     $oldest = $null
     $newest = $null
     $rows = 0
+    $status = 'Checked'
     try {
         $files = @(Get-ChildItem -LiteralPath $directory -Filter '*.log' -File -ErrorAction Stop)
-        if ($files.Count -eq 0) { $issues.Add('No HTTPERR log files found.') }
+        if ($files.Count -eq 0) { $status = 'NoFiles' }
         foreach ($file in $files) {
             $reader = $null
             $fields = @()
@@ -449,9 +535,17 @@ function Get-TSxHttpErrEvidence {
             } catch { $issues.Add("Cannot read HTTPERR log $($file.FullName): $($_.Exception.Message)") }
             finally { if ($reader) { $reader.Dispose() } }
         }
-    } catch { $issues.Add("Cannot enumerate HTTPERR logs in ${directory}: $($_.Exception.Message)") }
-    $issues.Add('HTTPERR retention and historical logging state cannot be guaranteed; rejected requests do not prove execution.')
-    [pscustomobject]@{ Directories = @($directory); FilesScanned = $scanned; RowsExamined = $rows; OldestEntryUtc = $oldest; NewestEntryUtc = $newest; Findings = @($findings.ToArray()); Issues = @($issues.ToArray()) }
+        if ($status -eq 'Checked' -and $rows -eq 0 -and $issues.Count -eq 0) { $status = 'Empty' }
+    } catch {
+        if ($_.FullyQualifiedErrorId -match '^PathNotFound,' -and $_.Exception -is [System.Management.Automation.ItemNotFoundException]) {
+            $status = 'NoFiles'
+        }
+        else {
+            $status = 'Unknown'
+            $issues.Add("Cannot enumerate HTTPERR logs in ${directory}: $($_.Exception.Message)")
+        }
+    }
+    [pscustomobject]@{ Status = $status; Directories = @($directory); FilesScanned = $scanned; RowsExamined = $rows; OldestEntryUtc = $oldest; NewestEntryUtc = $newest; Findings = @($findings.ToArray()); Issues = @($issues.ToArray()) }
 }
 
 function Get-TSxPersistenceEvidence {
@@ -459,9 +553,6 @@ function Get-TSxPersistenceEvidence {
 
     $findings = [System.Collections.Generic.List[object]]::new()
     $issues = [System.Collections.Generic.List[string]]::new()
-    $issues.Add('Service events depend on auditing and retained logs; absence of events does not prove that no services were installed.')
-    $issues.Add('File timestamps are not change history: deleted, replaced or timestamp-altered files and earlier changes may be missed. Changes can be legitimate.')
-    $issues.Add('IIS discovery is limited to applicationHost.config and referenced native module images; delegated configuration, managed modules and removed registrations may be missed.')
     foreach ($eventSpec in @(@{ Log = 'Security'; Id = 4697 }, @{ Log = 'System'; Id = 7045 })) {
         $logName = $eventSpec.Log
         $eventId = $eventSpec.Id
@@ -586,7 +677,7 @@ function Get-TSxPersistenceEvidence {
         while ($pending.Count -gt 0) {
             $dir = $pending.Pop()
             if (-not $seenDirectories.Add($dir)) { continue }
-            Write-Progress -Id 1 -Activity 'Reviewing IIS persistence indicators' -Status $dir
+            Write-TSxProgress -Id 1 -Activity 'Reviewing IIS persistence indicators' -Status $dir
             try {
                 foreach ($entry in @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)) {
                     if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $issues.Add("Reparse point was not inspected in IIS physical root: $($entry.FullName)"); continue }
@@ -601,7 +692,7 @@ function Get-TSxPersistenceEvidence {
             } catch { $issues.Add("Cannot enumerate IIS physical directory ${dir}: $($_.Exception.Message)") }
         }
     }
-    Write-Progress -Id 1 -Activity 'Reviewing IIS persistence indicators' -Completed
+    Write-TSxProgress -Id 1 -Activity 'Reviewing IIS persistence indicators' -Completed
     [pscustomobject]@{ Findings = @($findings.ToArray()); Issues = @($issues.ToArray()) }
 }
 
@@ -617,19 +708,26 @@ function Get-TSxCoverage {
     }
     foreach ($source in @('IisLogs', 'HttpErr')) {
         $data = $Report.$source
+        if ($source -eq 'HttpErr' -and $data.PSObject.Properties['Status'] -and $data.Status -in @('NoFiles', 'Empty')) { continue }
         if (-not $data.PSObject.Properties['OldestEntryUtc'] -or -not $data.OldestEntryUtc) {
             $gaps.Add("${source}: no readable timestamp range is available.")
         } elseif ($data.OldestEntryUtc -gt $Report.SearchStart.ToUniversalTime()) {
             $gaps.Add("${source}: oldest retained row is newer than the requested start time.")
         }
     }
-    $gaps.Add('Historical auditing and continuous request logging cannot be verified from retained records alone.')
     foreach ($issue in $Report.PlatformIssues) { $gaps.Add($issue) }
     if ($Report.LiveProcessIssue) { $gaps.Add($Report.LiveProcessIssue) }
     [pscustomobject]@{
         Status = if ($gaps.Count -gt 0) { 'Limited' } else { 'Observed data only' }
         Gaps = @($gaps.ToArray())
         Meaning = 'No clean bill of health: missing/deleted events, unlogged activity, and pre-window ancestry cannot be excluded.'
+        Limitations = @(
+            'Historical auditing, HTTPERR retention and continuous request logging cannot be verified from retained records alone.'
+            'Process ancestry outside the search window or absent from retained events is unknown; Security PID links are best-effort.'
+            'Only visible mapped System.Web modules are checked; hidden mappings, modified code and unobservable CLR assemblies cannot be excluded.'
+            'When performed, service review depends on auditing and retention. File timestamps are not change history; deleted, replaced or timestamp-altered files and earlier changes may be missed.'
+            'When performed, IIS persistence discovery is limited to applicationHost.config and referenced native module images; delegated configuration, managed modules and removed registrations may be missed.'
+        )
     }
 }
 
@@ -765,7 +863,7 @@ function Get-TSxIisLogEvidence {
     $rows = 0
     $cutoff = $StartTime.ToUniversalTime()
     foreach ($directory in $Directories) {
-        Write-Progress -Id 1 -Activity 'Scanning IIS logs' -Status "Enumerating $directory"
+        Write-TSxProgress -Id 1 -Activity 'Scanning IIS logs' -Status "Enumerating $directory"
         try {
             $directoryFiles = @(Get-ChildItem -LiteralPath $directory -Filter '*.log' -File -Recurse -ErrorAction Stop)
             if ($directoryFiles.Count -eq 0) { $issues.Add("No IIS log files found in ${directory}.") }
@@ -783,7 +881,7 @@ function Get-TSxIisLogEvidence {
         foreach ($file in $files) {
             $fileIndex++
             $percent = [int][Math]::Floor(100 * ($fileIndex - 1) / $files.Count)
-            Write-Progress -Id 1 -Activity 'Scanning IIS logs' -Status "File $fileIndex of $($files.Count): $($file.FullName)" -PercentComplete $percent
+            Write-TSxProgress -Id 1 -Activity 'Scanning IIS logs' -Status "File $fileIndex of $($files.Count): $($file.FullName)" -PercentComplete $percent
             $reader = $null
             $fields = @()
             $lineNumber = 0
@@ -795,7 +893,7 @@ function Get-TSxIisLogEvidence {
                 while ($null -ne ($line = $reader.ReadLine())) {
                     $lineNumber++
                     if ($lineNumber % 10000 -eq 0) {
-                        Write-Progress -Id 1 -Activity 'Scanning IIS logs' -Status "File $fileIndex of $($files.Count): $($file.FullName) - $lineNumber lines" -PercentComplete $percent
+                        Write-TSxProgress -Id 1 -Activity 'Scanning IIS logs' -Status "File $fileIndex of $($files.Count): $($file.FullName) - $lineNumber lines" -PercentComplete $percent
                     }
                     if ($line -match '^#Fields:\s*(.+)$') {
                         $fields = @($Matches[1] -split '\s+')
@@ -855,10 +953,10 @@ function Get-TSxIisLogEvidence {
             catch { $issues.Add("Cannot read IIS log $($file.FullName): $($_.Exception.Message)") }
             finally { if ($reader) { $reader.Dispose() } }
             $percent = [int][Math]::Floor(100 * $fileIndex / $files.Count)
-            Write-Progress -Id 1 -Activity 'Scanning IIS logs' -Status "Processed $fileIndex of $($files.Count) files" -PercentComplete $percent
+            Write-TSxProgress -Id 1 -Activity 'Scanning IIS logs' -Status "Processed $fileIndex of $($files.Count) files" -PercentComplete $percent
         }
     }
-    Write-Progress -Id 1 -Activity 'Scanning IIS logs' -Completed
+    Write-TSxProgress -Id 1 -Activity 'Scanning IIS logs' -Completed
     [pscustomobject]@{
         Directories = @($Directories); FilesScanned = $filesScanned
         RowsExamined = $rows; OldestEntryUtc = $oldest; NewestEntryUtc = $newest
@@ -879,15 +977,25 @@ function Write-TSxNemesIISSummary {
 
     $shellFound = $Report.ShellStatus -eq 'SuspiciousDirectChildFound'
     $requestFound = $Report.IisLogs.Findings.Count -gt 0
-    $additionalFinding = $Report.HttpErr.Findings.Count -gt 0 -or $Report.Persistence.Findings.Count -gt 0 -or @($Report.LoadedSystemWeb.Files | Where-Object Status -eq 'OlderModuleReported').Count -gt 0
+    $additionalFinding = $Report.HttpErr.Findings.Count -gt 0 -or @($Report.LoadedSystemWeb.Files | Where-Object Status -eq 'OlderModuleReported').Count -gt 0
     $updated = $Report.ExposureStatus -eq 'UpdatedOnDiskVerifyRestart'
-    $color = if ($updated -and -not $requestFound -and -not $additionalFinding -and $Report.Coverage.Status -ne 'Limited' -and $Report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'Cyan' } else { 'Red' }
+    $color = if ($shellFound -or $requestFound -or $additionalFinding -or $Report.ExposureStatus -eq 'PotentiallyVulnerable' -or $Report.IisPlatform.Legacy -eq $true) { 'Red' }
+    elseif (-not $updated -or $Report.ShellStatus -ne 'NoDirectChildFoundNotProofOfSafety' -or $Report.Coverage.Status -eq 'Limited' -or $Report.Persistence.Findings.Count -gt 0) { 'Yellow' }
+    else { 'Cyan' }
 
     Write-Host ''
     Write-Host '============================================================' -ForegroundColor $color
     Write-Host " NEMESIIS - RESULTS FOR $($Report.ComputerName)" -ForegroundColor $color
     Write-Host '============================================================' -ForegroundColor $color
 
+    Write-Host "IIS: Version $(if ($Report.IisPlatform.Version) { $Report.IisPlatform.Version } else { $Report.IisPlatform.VersionStatus }); W3SVC service: $($Report.IisPlatform.ServiceStatus)."
+    Write-Host "ASP.NET FRAMEWORK IIS FEATURES: $($Report.AspNetFeatures.Status)."
+    foreach ($feature in $Report.AspNetFeatures.Features) { Write-Host "  $($feature.Name): $($feature.State)" }
+    if ($Report.IisPlatform.Legacy -eq $true) {
+        Write-Host 'WARNING: IIS 8.5 or older is a legacy platform. Upgrade Windows Server and IIS; this tool has no fixed-version assessment for this platform.' -ForegroundColor Red
+        Write-Host 'Verify available security updates and support against the Microsoft advisory.'
+    }
+    Write-Host ''
     switch ($Report.ExposureStatus) {
         'UpdatedOnDiskVerifyRestart' {
             Write-Host 'UPDATE: The checked files on disk contain the security update.' -ForegroundColor $color
@@ -965,14 +1073,21 @@ function Write-TSxNemesIISSummary {
     }
     Write-Host ''
     Write-Host "COVERAGE: $($Report.Coverage.Status). $($Report.Coverage.Meaning)"
-    if ($Report.Coverage.Status -eq 'Limited') { Write-Host 'Red may mean incomplete evidence, not an attack. Read the findings and gaps separately.' }
+    if ($Report.Coverage.Status -eq 'Limited') { Write-Host 'Incomplete evidence is not an attack finding. Review the gaps separately.' }
     foreach ($gap in @($Report.Coverage.Gaps | Select-Object -First 5)) { Write-Host "  Gap: $gap" }
-    if ($Report.Coverage.Gaps.Count -gt 5) { Write-Host "  $($Report.Coverage.Gaps.Count - 5) more gaps. Use -CsvOutput for the complete details." }
-    foreach ($source in @('HttpErr', 'LoadedSystemWeb', 'Persistence')) {
-        foreach ($issue in @($Report.$source.Issues | Select-Object -First 3)) { Write-Host "  ${source}: $issue" }
-        if ($Report.$source.Issues.Count -gt 3) { Write-Host "  More ${source} details are available with -CsvOutput." }
+    if ($Report.Coverage.Gaps.Count -gt 5) { Write-Host "  $($Report.Coverage.Gaps.Count - 5) more gaps. See the log or CSV for complete details." }
+    foreach ($log in $Report.EventLogs) {
+        if ($log.PSObject.Properties['Availability'] -and $log.Availability -eq 'NotPresent') {
+            Write-Host 'INFO: Sysmon is not present; its process history is unavailable.'
+        }
+    }
+    if ($Report.HttpErr.PSObject.Properties['Status'] -and $Report.HttpErr.Status -in @('NoFiles', 'Empty')) {
+        Write-Host 'INFO: No HTTPERR entries were available; this does not prove that no errors occurred.'
     }
     Write-Host "LOADED ASP.NET: $($Report.LoadedSystemWeb.WorkersExamined) IIS workers examined."
+    if ($Report.LoadedSystemWeb.PSObject.Properties['Status'] -and $Report.LoadedSystemWeb.Status -eq 'NoRunningWorkers') {
+        Write-Host '  No IIS workers are running now; loaded ASP.NET versions could not be checked.'
+    }
     foreach ($file in $Report.LoadedSystemWeb.Files) {
         Write-Host "  Worker $($file.ProcessId): $($file.Version), minimum $($file.FixedVersion), $($file.Status) - $($file.Path)"
         if ($file.Status -eq 'OlderModuleReported') { Write-Host '  An older module was reported. Restart the affected server after patching and verify again.' -ForegroundColor Red }
@@ -990,7 +1105,7 @@ function Write-TSxNemesIISSummary {
             'WebRootModified' { 'Web code or configuration changed' }
             default { $finding.Kind }
         }
-        Write-Host "PERSISTENCE REVIEW: $label - $($finding.Item)" -ForegroundColor Red
+        Write-Host "PERSISTENCE REVIEW: $label - $($finding.Item)" -ForegroundColor Yellow
         Write-Host "  $(Format-TSxDateTime $finding.TimeCreated) - $($finding.Source)"
         Write-Host "  $($finding.Details)"
         Write-Host '  A change is not proof of malicious persistence; verify with the system owner.'
@@ -1012,22 +1127,11 @@ function Write-TSxNemesIISSummary {
         Write-Host 'The same task may appear in multiple logs. These events do not prove who created it.'
         Write-Host 'Check domain controller logs separately for domain accounts.'
     }
-
-    $logs = @($Report.EventLogs) + @($Report.FollowUp.EventLogs)
-    $logsWithIssues = @($logs | Where-Object { $_.Issues.Count -gt 0 })
-    if ($logsWithIssues.Count -gt 0 -or $Report.LiveProcessIssue -or $Report.IisLogs.Issues.Count -gt 0) {
-        Write-Host ''
-        Write-Host 'WARNING: Events may have been missed because logs or process information are incomplete.' -ForegroundColor Red
-        foreach ($log in $logsWithIssues) {
-            Write-Host "  $($log.Log), event ID $($log.EventId):"
-            foreach ($issue in @($log.Issues | Select-Object -First 3)) { Write-Host "    $issue" }
-            if ($log.Issues.Count -gt 3) { Write-Host '    See the report for more details.' }
-        }
-        if ($Report.LiveProcessIssue) { Write-Host "  Could not check running processes: $($Report.LiveProcessIssue)" }
-        foreach ($issue in @($Report.IisLogs.Issues | Select-Object -First 3)) { Write-Host "  IIS log: $issue" }
-        if ($Report.IisLogs.Issues.Count -gt 3) { Write-Host '  See the report for more IIS log details.' }
-        Write-Host 'Missing events do not prove nothing happened. Check logging and other security data.'
+    elseif ($Report.FollowUp.Status -eq 'NotRunNoInitialFinding') {
+        Write-Host 'FOLLOW-UP: Services, persistence, accounts and scheduled tasks were not checked because no initial indicator was found.'
+        Write-Host 'Missing or incomplete evidence can hide indicators; this is not proof of safety.'
     }
+
     Write-Host ''
     Write-Host 'The detailed report contains file versions, findings, and errors.'
     foreach ($issue in $Report.PlatformIssues) { Write-Host "  $issue" }
@@ -1089,6 +1193,9 @@ function Invoke-TSxLocalAssessment {
     elseif ($files.Count -eq 0 -or $issues.Count -gt 0 -or @($files | Where-Object Status -eq 'Unknown').Count -gt 0) { 'Unknown' }
     else { 'UpdatedOnDiskVerifyRestart' }
 
+    $iisPlatform = Get-TSxIisPlatform -ServiceInstalled $iis
+    $aspNetFeatures = Get-TSxAspNetFeatures
+    foreach ($issue in @($iisPlatform.Issues) + @($aspNetFeatures.Issues)) { $issues.Add($issue) }
     $eventLogs = @(
         Get-TSxAuditEvents -LogName 'Security' -EventId 4688 -StartTime $Since
         Get-TSxAuditEvents -LogName 'Microsoft-Windows-Sysmon/Operational' -EventId 1 -StartTime $Since
@@ -1101,13 +1208,14 @@ function Invoke-TSxLocalAssessment {
     $iisLogs.Issues = @($iisLogConfig.Issues) + @($iisLogs.Issues)
     $httpErr = Get-TSxHttpErrEvidence -StartTime $Since
     $loadedSystemWeb = Get-TSxLoadedSystemWeb -Build $build
-    $persistence = Get-TSxPersistenceEvidence -StartTime $Since
     $pendingReboot = Get-TSxPendingReboot
     $findingCount = @($eventLogs | ForEach-Object { $_.Findings }).Count + $live.Count
-    $followUpStart = (Get-Date).AddHours(-24)
+    $followUpStart = $Since
     $followUpLogs = @()
-    $needsFollowUp = $findingCount -gt 0 -or $iisLogs.Findings.Count -gt 0 -or $httpErr.Findings.Count -gt 0 -or $persistence.Findings.Count -gt 0
+    $persistence = [pscustomobject]@{ Findings = @(); Issues = @() }
+    $needsFollowUp = $findingCount -gt 0 -or $iisLogs.Findings.Count -gt 0 -or $httpErr.Findings.Count -gt 0
     if ($needsFollowUp) {
+        $persistence = Get-TSxPersistenceEvidence -StartTime $Since
         $followUpLogs = @(
             Get-TSxAuditEvents -LogName 'Security' -EventId 4720 -StartTime $followUpStart -Kind Account
             Get-TSxAuditEvents -LogName 'Security' -EventId 4698 -StartTime $followUpStart -Kind ScheduledTask
@@ -1121,6 +1229,8 @@ function Invoke-TSxLocalAssessment {
         CVE                 = 'CVE-2026-142748'
         OSBuild             = $build
         IISServiceInstalled = $iis
+        IisPlatform         = $iisPlatform
+        AspNetFeatures      = $aspNetFeatures
         ExposureStatus      = $status
         SystemWebFiles      = @($files.ToArray())
         PlatformIssues      = @($issues.ToArray())
@@ -1135,7 +1245,7 @@ function Invoke-TSxLocalAssessment {
         LoadedSystemWeb     = $loadedSystemWeb
         Persistence         = $persistence
         FollowUp            = [pscustomobject]@{
-            Status      = if ($needsFollowUp) { 'Checked' } else { 'NotRunNoShellFinding' }
+            Status      = if ($needsFollowUp) { 'Checked' } else { 'NotRunNoInitialFinding' }
             SearchStart = if ($needsFollowUp) { $followUpStart } else { $null }
             EventLogs   = $followUpLogs
         }
@@ -1144,23 +1254,31 @@ function Invoke-TSxLocalAssessment {
     $report
 }
 
-function New-TSxRemoteFailureReport {
-    param([string]$Server, [datetime]$StartTime, [string]$Message)
+function New-TSxFailureReport {
+    param([string]$Server, [datetime]$StartTime, [string]$Message, [ValidateSet('Local', 'Remote')][string]$Scope)
 
     [pscustomobject]@{
         ComputerName = $Server; CheckedAt = Get-Date; CVE = 'CVE-2026-142748'
         OSBuild = $null; IISServiceInstalled = $null; ExposureStatus = 'Unknown'
-        SystemWebFiles = @(); PlatformIssues = @("Remote check failed: $Message")
+        IisPlatform = [pscustomobject]@{ Version = $null; VersionStatus = 'Unknown'; ServiceStatus = 'Unknown'; Legacy = $null; Issues = @() }
+        AspNetFeatures = [pscustomobject]@{ Status = 'Unknown'; Features = @(); Issues = @() }
+        SystemWebFiles = @(); PlatformIssues = @("$Scope check failed: $Message")
         SearchStart = $StartTime; ShellStatus = 'Unknown'; EventLogs = @()
         LiveShells = @(); LiveProcessIssue = $null
-        PendingReboot = [pscustomobject]@{ Status = 'Unknown'; Reasons = @(); Issues = @('Remote restart status was not checked.') }
-        IisLogs       = [pscustomobject]@{ Directories = @(); FilesScanned = 0; RowsExamined = 0; OldestEntryUtc = $null; NewestEntryUtc = $null; Issues = @('Remote IIS logs were not checked.'); Findings = @() }
+        PendingReboot = [pscustomobject]@{ Status = 'Unknown'; Reasons = @(); Issues = @("$Scope restart status was not checked.") }
+        IisLogs       = [pscustomobject]@{ Directories = @(); FilesScanned = 0; RowsExamined = 0; OldestEntryUtc = $null; NewestEntryUtc = $null; Issues = @("$Scope IIS logs were not checked."); Findings = @() }
         FollowUp      = [pscustomobject]@{ Status = 'NotRun'; SearchStart = $null; EventLogs = @() }
-        HttpErr = [pscustomobject]@{ Directories = @(); FilesScanned = 0; RowsExamined = 0; OldestEntryUtc = $null; NewestEntryUtc = $null; Findings = @(); Issues = @('Remote HTTPERR logs were not checked.') }
-        LoadedSystemWeb = [pscustomobject]@{ WorkersExamined = 0; Files = @(); Issues = @('Remote loaded modules were not checked.') }
-        Persistence = [pscustomobject]@{ Findings = @(); Issues = @('Remote persistence was not checked.') }
-        Coverage = [pscustomobject]@{ Status = 'Limited'; Gaps = @($Message); Meaning = 'Remote collection failed; no safety conclusion is possible.' }
+        HttpErr = [pscustomobject]@{ Directories = @(); FilesScanned = 0; RowsExamined = 0; OldestEntryUtc = $null; NewestEntryUtc = $null; Findings = @(); Issues = @("$Scope HTTPERR logs were not checked.") }
+        LoadedSystemWeb = [pscustomobject]@{ WorkersExamined = 0; Files = @(); Issues = @("$Scope loaded modules were not checked.") }
+        Persistence = [pscustomobject]@{ Findings = @(); Issues = @("$Scope persistence was not checked.") }
+        Coverage = [pscustomobject]@{ Status = 'Limited'; Gaps = @($Message); Meaning = "$Scope collection failed; no safety conclusion is possible." }
     }
+}
+
+function New-TSxRemoteFailureReport {
+    param([string]$Server, [datetime]$StartTime, [string]$Message)
+
+    New-TSxFailureReport -Server $Server -StartTime $StartTime -Message $Message -Scope 'Remote'
 }
 
 function Get-TSxReports {
@@ -1170,9 +1288,9 @@ function Get-TSxReports {
         foreach ($server in $ComputerName) {
             try {
                 $remoteResults = @(Invoke-Command -ComputerName $server -ErrorAction Stop -ScriptBlock {
-                        param($Source, $StartTime)
-                        & ([scriptblock]::Create($Source)) -Since $StartTime -InternalRemote
-                    } -ArgumentList $scriptText, $Since)
+                        param($Source)
+                        & ([scriptblock]::Create($Source)) -InternalRemote
+                    } -ArgumentList $scriptText)
                 if ($remoteResults.Count -ne 1 -or -not $remoteResults[0].PSObject.Properties['ExposureStatus']) {
                     throw "The remote check returned $($remoteResults.Count) reports instead of one valid report."
                 }
@@ -1195,8 +1313,8 @@ function ConvertTo-TSxExcelText {
     return $Text
 }
 
-function Export-TSxReports {
-    param([object[]]$Reports, [string]$Path)
+function ConvertTo-TSxReportRows {
+    param([object[]]$Reports)
 
     $rows = [System.Collections.Generic.List[object]]::new()
     foreach ($report in $Reports) {
@@ -1204,10 +1322,12 @@ function Export-TSxReports {
         $processFound = $report.ShellStatus -eq 'SuspiciousDirectChildFound'
         $persistenceFound = $report.Persistence.Findings.Count -gt 0
         $olderLoaded = @($report.LoadedSystemWeb.Files | Where-Object Status -eq 'OlderModuleReported').Count -gt 0
-        $result = if ($processFound -or $requestFound -or $persistenceFound) { 'INVESTIGATE' }
+        $result = if ($processFound -or $requestFound) { 'INVESTIGATE' }
+        elseif ($report.IisPlatform.Legacy -eq $true) { 'UPGRADE REQUIRED' }
         elseif ($report.ExposureStatus -eq 'PotentiallyVulnerable') { 'UPDATE REQUIRED' }
         elseif ($olderLoaded) { 'RESTART AND VERIFY' }
         elseif ($report.ExposureStatus -ne 'UpdatedOnDiskVerifyRestart' -or $report.ShellStatus -eq 'Unknown') { 'UNKNOWN' }
+        elseif ($persistenceFound) { 'REVIEW CHANGES' }
         elseif ($report.Coverage.Status -eq 'Limited') { 'INCOMPLETE CHECK' }
         elseif ($report.ExposureStatus -eq 'UpdatedOnDiskVerifyRestart' -and $report.ShellStatus -eq 'NoDirectChildFoundNotProofOfSafety') { 'UPDATED ON DISK' }
         else { 'UNKNOWN' }
@@ -1222,18 +1342,29 @@ function Export-TSxReports {
             'NoDirectChildFoundNotProofOfSafety' { 'Not found; not proof of safety' }
             default { 'Unknown' }
         }
-        $action = if ($processFound -or $requestFound -or $persistenceFound) { 'Contact security team, investigate, and install the update if needed.' }
+        $action = if ($processFound -or $requestFound) { 'Contact security team, investigate, and install the update if needed.' }
+        elseif ($result -eq 'UPGRADE REQUIRED') { 'Upgrade Windows Server and IIS; verify available updates against the Microsoft advisory.' }
         elseif ($report.ExposureStatus -eq 'PotentiallyVulnerable') { 'Install the security update and restart.' }
         elseif ($olderLoaded) { 'Restart after patching; an older IIS module was reported. Verify again.' }
+        elseif ($result -eq 'REVIEW CHANGES') { 'Review the observed changes with the system owner; they may be legitimate.' }
         elseif ($result -eq 'UPDATED ON DISK') { 'Verify restart and review logging gaps.' }
         else { 'Investigate why the check could not determine the status.' }
+        if ($persistenceFound -and $result -ne 'REVIEW CHANGES') { $action += ' Review the observed changes with the system owner.' }
+        if ($report.Coverage.Status -eq 'Limited' -and $result -ne 'INCOMPLETE CHECK') { $action += ' Review coverage gaps.' }
         if ($report.PendingReboot.Status -eq 'Yes') { $action += ' Arrange the pending server restart.' }
+        if ($report.IisPlatform.Legacy -eq $true -and $result -ne 'UPGRADE REQUIRED') { $action += ' Upgrade legacy Windows Server and IIS; verify available updates against the Microsoft advisory.' }
 
         $evidence = [System.Collections.Generic.List[object]]::new()
         $evidence.Add([pscustomobject]@{
                 Type = 'Summary'; Time = $report.CheckedAt; Item = $report.CVE; Source = ''
                 Details = "OS build: $($report.OSBuild); IIS service installed: $($report.IISServiceInstalled); search start: $(Format-TSxDateTime $report.SearchStart); follow-up: $($report.FollowUp.Status); follow-up start: $(Format-TSxDateTime $report.FollowUp.SearchStart)"
             })
+        if ($report.IisPlatform.Legacy -eq $true) {
+            $evidence.Add([pscustomobject]@{ Type = 'Legacy IIS warning'; Time = ''; Item = "IIS $($report.IisPlatform.Version)"; Source = 'Windows registry'; Details = 'Upgrade Windows Server and IIS; no fixed-version assessment is available for this platform. Verify available updates against the Microsoft advisory.' })
+        }
+        foreach ($feature in $report.AspNetFeatures.Features) {
+            $evidence.Add([pscustomobject]@{ Type = 'ASP.NET IIS feature'; Time = ''; Item = $feature.Name; Source = 'Windows optional features'; Details = "State: $($feature.State)" })
+        }
         foreach ($reason in $report.PendingReboot.Reasons) {
             $evidence.Add([pscustomobject]@{ Type = 'Pending restart'; Time = ''; Item = ''; Source = 'Windows registry'; Details = $reason })
         }
@@ -1246,21 +1377,36 @@ function Export-TSxReports {
         foreach ($file in $report.LoadedSystemWeb.Files) {
             $evidence.Add([pscustomobject]@{ Type = 'Loaded ASP.NET module'; Time = ''; Item = $file.Path; Source = "IIS worker $($file.ProcessId)"; Details = "Mapped PE resource version: $($file.Version); fixed version: $($file.FixedVersion); status: $($file.Status). Version metadata does not establish code integrity." })
         }
+        if ($report.LoadedSystemWeb.PSObject.Properties['Status'] -and $report.LoadedSystemWeb.Status -eq 'NoRunningWorkers') {
+            $evidence.Add([pscustomobject]@{ Type = 'Loaded ASP.NET coverage'; Time = ''; Item = 'No running IIS workers'; Source = ''; Details = 'Loaded ASP.NET versions could not be checked.' })
+        }
         foreach ($gap in $report.Coverage.Gaps) {
             $evidence.Add([pscustomobject]@{ Type = 'Coverage gap'; Time = ''; Item = $report.Coverage.Status; Source = ''; Details = $gap })
+        }
+        if ($report.Coverage.PSObject.Properties['Limitations']) {
+            foreach ($limitation in $report.Coverage.Limitations) {
+                $evidence.Add([pscustomobject]@{ Type = 'Coverage limitation'; Time = ''; Item = ''; Source = ''; Details = $limitation })
+            }
         }
         foreach ($finding in $report.HttpErr.Findings) {
             $evidence.Add([pscustomobject]@{ Type = 'Suspicious HTTPERR request'; Time = $finding.TimeUtc; Item = "Client: $($finding.ClientIP); HTTP: $($finding.HttpStatus); reason: $($finding.Reason)"; Source = "$($finding.Path), line $($finding.LineNumber)"; Details = "$($finding.Indicators); rejected request, not execution proof. $($finding.RawLine)" })
         }
         $httpRange = "Rows examined: $($report.HttpErr.RowsExamined); oldest UTC: $(Format-TSxDateTime $report.HttpErr.OldestEntryUtc); newest UTC: $(Format-TSxDateTime $report.HttpErr.NewestEntryUtc)."
-        $evidence.Add([pscustomobject]@{ Type = 'HTTPERR coverage'; Time = ''; Item = "$($report.HttpErr.FilesScanned) files scanned"; Source = $report.HttpErr.Directories -join '; '; Details = "$httpRange $($report.HttpErr.Issues -join '; ')" })
+        $httpStatus = if ($report.HttpErr.PSObject.Properties['Status']) { "Status: $($report.HttpErr.Status). " } else { '' }
+        $evidence.Add([pscustomobject]@{ Type = 'HTTPERR coverage'; Time = ''; Item = "$($report.HttpErr.FilesScanned) files scanned"; Source = $report.HttpErr.Directories -join '; '; Details = "$httpStatus$httpRange $($report.HttpErr.Issues -join '; ')" })
         foreach ($finding in $report.Persistence.Findings) {
             $evidence.Add([pscustomobject]@{ Type = $finding.Kind; Time = $finding.TimeCreated; Item = $finding.Item; Source = $finding.Source; Details = $finding.Details })
         }
         foreach ($log in $report.EventLogs + $report.FollowUp.EventLogs) {
-            $evidence.Add([pscustomobject]@{ Type = 'Event log coverage'; Time = $log.OldestRetainedEvent; Item = "Event ID $($log.EventId)"; Source = $log.Log; Details = "Enabled: $($log.Enabled); events examined: $($log.EventsExamined); time is the oldest retained event" })
+            $availability = if ($log.PSObject.Properties['Availability']) { "Availability: $($log.Availability); " } else { '' }
+            $evidence.Add([pscustomobject]@{ Type = 'Event log coverage'; Time = $log.OldestRetainedEvent; Item = "Event ID $($log.EventId)"; Source = $log.Log; Details = "${availability}Enabled: $($log.Enabled); events examined: $($log.EventsExamined); time is the oldest retained event" })
             foreach ($issue in $log.Issues) {
                 $evidence.Add([pscustomobject]@{ Type = 'Warning'; Time = ''; Item = "Event ID $($log.EventId)"; Source = $log.Log; Details = $issue })
+            }
+            if ($log.PSObject.Properties['EventParseIssues']) {
+                foreach ($issue in $log.EventParseIssues) {
+                    $evidence.Add([pscustomobject]@{ Type = 'Event parse error'; Time = ''; Item = "Event ID $($log.EventId)"; Source = $log.Log; Details = $issue })
+                }
             }
             foreach ($finding in $log.Findings) {
                 if ($log.Kind -eq 'Shell') {
@@ -1298,18 +1444,32 @@ function Export-TSxReports {
             for ($part = 0; $part -lt $parts; $part++) {
                 $offset = $part * 30000
                 $length = [Math]::Min(30000, $details.Length - $offset)
+                $isSummary = $entry.Type -eq 'Summary' -and $part -eq 0
                 $rows.Add([pscustomobject]@{
-                        Server = ConvertTo-TSxExcelText ([string]$report.ComputerName); Result = $result; Update = $update; Shell = $shell
-                        PendingReboot = $report.PendingReboot.Status
-                        Coverage = $report.Coverage.Status
+                        Server = ConvertTo-TSxExcelText ([string]$report.ComputerName)
+                        Result = if ($isSummary) { $result } else { '' }
+                        Update = if ($isSummary) { $update } else { '' }
+                        Shell = if ($isSummary) { $shell } else { '' }
+                        IISVersion = if ($isSummary) { if ($report.IisPlatform.Version) { $report.IisPlatform.Version } else { $report.IisPlatform.VersionStatus } } else { '' }
+                        IISService = if ($isSummary) { $report.IisPlatform.ServiceStatus } else { '' }
+                        AspNetFramework = if ($isSummary) { $report.AspNetFeatures.Status } else { '' }
+                        PendingReboot = if ($isSummary) { $report.PendingReboot.Status } else { '' }
+                        Coverage = if ($isSummary) { $report.Coverage.Status } else { '' }
                         Type          = if ($parts -gt 1) { "$($entry.Type) (part $($part + 1) of $parts)" } else { $entry.Type }
                         Time = Format-TSxDateTime $entry.Time; Item = ConvertTo-TSxExcelText ([string]$entry.Item); Source = ConvertTo-TSxExcelText ([string]$entry.Source)
-                        Details = ConvertTo-TSxExcelText ($details.Substring($offset, $length)); Action = $action
+                        Details = ConvertTo-TSxExcelText ($details.Substring($offset, $length))
+                        Action = if ($isSummary) { $action } else { '' }
                     })
             }
         }
     }
-    $rows | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8 -UseCulture -ErrorAction Stop
+    $rows.ToArray()
+}
+
+function Export-TSxReports {
+    param([object[]]$Reports, [string]$Path)
+
+    ConvertTo-TSxReportRows -Reports $Reports | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding UTF8 -UseCulture -ErrorAction Stop
 }
 
 if ($InternalRemote) {
@@ -1317,14 +1477,58 @@ if ($InternalRemote) {
     return
 }
 
-$reports = @(Get-TSxReports -ComputerName $ComputerName -Since $Since -ScriptPath $PSCommandPath)
-if ($CsvOutput) {
-    $csvPath = Join-Path $PSScriptRoot (([IO.Path]::GetFileNameWithoutExtension($PSCommandPath)) + '.csv')
+$scriptVersion = '1.0.0.22'
+$scriptName = [IO.Path]::GetFileNameWithoutExtension($PSCommandPath)
+$logPath = Join-Path $PSScriptRoot ($scriptName + '.log')
+$reports = @()
+if (Test-Path -LiteralPath $logPath -PathType Container) {
+    throw "Cannot create log file: $logPath is a directory."
+}
+Start-Transcript -LiteralPath $logPath -Force -ErrorAction Stop | Out-Null
+try {
+    Write-Host "${scriptName} version $scriptVersion"
+    Write-Host "Log: $logPath"
+    Write-Host "Search start: $(Format-TSxDateTime $Since)"
+    Write-Host "Targets: $(if ($ComputerName) { $ComputerName -join ', ' } else { 'local computer' })"
+    $collectionError = $null
+    try {
+        $reports = @(Get-TSxReports -ComputerName $ComputerName -Since $Since -ScriptPath $PSCommandPath)
+        if ($reports.Count -eq 0) { throw 'No assessment reports were returned.' }
+    }
+    catch {
+        $collectionError = $_
+        $scope = if ($ComputerName) { 'Remote' } else { 'Local' }
+        $targets = if ($ComputerName) { $ComputerName } else { @($env:COMPUTERNAME) }
+        $reports = @(foreach ($target in $targets) {
+            New-TSxFailureReport -Server $target -StartTime $Since -Message $collectionError.Exception.Message -Scope $scope
+        })
+    }
+    $csvPath = Join-Path $PSScriptRoot ($scriptName + '.csv')
     Export-TSxReports -Reports $reports -Path $csvPath
     Write-Host "Report saved to: $csvPath"
+    if ($collectionError) { throw $collectionError }
+    if ($CsvOutput) {
+        foreach ($result in $reports) {
+            if ($result.IisPlatform.Legacy -eq $true) {
+                Write-Host "WARNING: $($result.ComputerName) runs legacy IIS $($result.IisPlatform.Version). Upgrade Windows Server and IIS; see the report and Microsoft advisory." -ForegroundColor Red
+            }
+        }
+    }
+    else {
+        foreach ($result in $reports) {
+            Write-TSxNemesIISSummary -Report $result
+        }
+    }
 }
-else {
-    foreach ($result in $reports) {
-        Write-TSxNemesIISSummary -Report $result
+catch {
+    Write-Host "ERROR: $($_ | Out-String)"
+    throw
+}
+finally {
+    Stop-Transcript -ErrorAction Stop | Out-Null
+    if ($reports.Count -gt 0) {
+        Add-Content -LiteralPath $logPath -Value "`r`nComplete detailed results (CSV):" -Encoding UTF8 -ErrorAction Stop
+        ConvertTo-TSxReportRows -Reports $reports | ConvertTo-Csv -NoTypeInformation -UseCulture |
+            Add-Content -LiteralPath $logPath -Encoding UTF8 -ErrorAction Stop
     }
 }
