@@ -1,6 +1,6 @@
 BeforeAll {
     Set-StrictMode -Version Latest
-    $path = Join-Path (Split-Path $PSScriptRoot -Parent) 'Detect-TSxNemesIIS.ps1'
+    $path = Join-Path (Split-Path $PSScriptRoot -Parent) 'Detect-TSxNemesIIS+.ps1'
     $errors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$errors)
     if ($errors.Count) { throw ($errors -join '; ') }
@@ -61,6 +61,18 @@ Describe 'HTTPERR request evidence' {
         $script:httpPath = Join-Path $TestDrive 'httperr.log'
         Mock Get-ItemProperty { [pscustomobject]@{ ErrorLoggingDir = 'C:\Custom'; EnableErrorLogging = 1 } }
         Mock Get-ChildItem { Get-Item -LiteralPath $script:httpPath }
+    }
+
+    It 'surfaces generic path heuristics in rejected requests' {
+        @(
+            '#Fields: date time c-ip cs-method cs-uri sc-status s-reason'
+            '2026-12-10 10:00:00 192.0.2.1 GET /admin/%252e%252e%252fprivate 400 BadRequest'
+            '2026-12-10 10:00:01 192.0.2.1 GET /hello%20world 400 BadRequest'
+        ) | Set-Content -LiteralPath $script:httpPath -Encoding UTF8
+        $result = Get-TSxHttpErrEvidence -StartTime ([datetime]'2026-12-09T00:00:00Z')
+        $result.Findings.Count | Should -Be 1
+        $result.Findings[0].Indicators | Should -Match 'CVE-2026-105519 heuristic'
+        $result.Findings[0].RawLine | Should -Match '%252e'
     }
 
     It 'reads shared files, honors fields and UTC cutoff and detects rejected shell requests' {
@@ -244,6 +256,7 @@ Describe 'Coverage and extended Excel output' {
         $report.IisLogs.OldestEntryUtc = $start.AddDays(-1).ToUniversalTime()
         $report.HttpErr.OldestEntryUtc = $start.AddDays(-1).ToUniversalTime()
         $report.ExposureStatus = 'UpdatedOnDiskVerifyRestart'
+        $report.IIS105519.Status = 'BuildUpdatedVerifyRestart'
         $report.ShellStatus = 'NoDirectChildFoundNotProofOfSafety'
         $report.Coverage = Get-TSxCoverage -Report $report
         $report.Coverage.Status | Should -Be 'Observed data only'
@@ -258,6 +271,7 @@ Describe 'Coverage and extended Excel output' {
     It 'does not turn a patched server with absent logs into a clean result' {
         $report = New-TSxRemoteFailureReport -Server Test -StartTime (Get-Date).AddDays(-30) -Message 'missing telemetry'
         $report.ExposureStatus = 'UpdatedOnDiskVerifyRestart'
+        $report.IIS105519.Status = 'BuildUpdatedVerifyRestart'
         $report.ShellStatus = 'NoDirectChildFoundNotProofOfSafety'
         $report.Coverage = Get-TSxCoverage -Report $report
         $report.Coverage.Status | Should -Be 'Limited'
@@ -267,7 +281,7 @@ Describe 'Coverage and extended Excel output' {
         Should -Invoke Write-Host -ParameterFilter { $Object -like '*RESULTS FOR*' -and $ForegroundColor -eq 'Yellow' } -Times 1
         $path = Join-Path $TestDrive 'coverage.csv'
         Export-TSxReports -Reports @($report) -Path $path
-        $rows = @(Import-Csv $path -UseCulture)
+        $rows = @(Import-Csv $path -Delimiter ';' -WarningAction SilentlyContinue | ForEach-Object { ConvertFrom-Json $_.Verbose })
         $rows[0].Result | Should -Be 'INCOMPLETE CHECK'
         $rows[0].Coverage | Should -Be 'Limited'
         @($rows | Where-Object Type -eq 'Coverage gap').Count | Should -BeGreaterThan 0
@@ -284,7 +298,7 @@ Describe 'Coverage and extended Excel output' {
         })
         $path = Join-Path $TestDrive 'extended.csv'
         Export-TSxReports -Reports @($report) -Path $path
-        $rows = @(Import-Csv $path -UseCulture)
+        $rows = @(Import-Csv $path -Delimiter ';' -WarningAction SilentlyContinue | ForEach-Object { ConvertFrom-Json $_.Verbose })
         $rows[0].Result | Should -Be 'INVESTIGATE'
         ($rows | Where-Object Type -eq 'Service installed').Item | Should -Be 'Example'
         ($rows | Where-Object Type -eq 'Suspicious HTTPERR request').Details | Should -Match 'not execution proof'
@@ -293,6 +307,7 @@ Describe 'Coverage and extended Excel output' {
     It 'marks ordinary persistence changes for review without labeling them an attack' {
         $report = New-TSxRemoteFailureReport -Server Test -StartTime ([datetime]'2026-12-01') -Message 'test'
         $report.ExposureStatus = 'UpdatedOnDiskVerifyRestart'
+        $report.IIS105519.Status = 'BuildUpdatedVerifyRestart'
         $report.ShellStatus = 'NoDirectChildFoundNotProofOfSafety'
         $report.Persistence.Findings = @([pscustomobject]@{
             Kind = 'WebRootModified'; TimeCreated = [datetime]'2026-12-09'; Item = 'C:\web\default.aspx'; Source = 'IIS physical root'; Details = 'May be legitimate'

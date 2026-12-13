@@ -4,7 +4,7 @@ BeforeAll {
     $tokens = $null
     $parseErrors = $null
     $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-        (Join-Path $toolDir 'Detect-TSxNemesIIS.ps1'), [ref]$tokens, [ref]$parseErrors)
+        (Join-Path $toolDir 'Detect-TSxNemesIIS+.ps1'), [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count -gt 0) { throw ($parseErrors -join '; ') }
     $definition = $ast.Find({
         param($node)
